@@ -56,6 +56,8 @@ class Violation extends Model
 'identity_verified_at',
 'identity_verified_by_type',
 'identity_verified_by_id',
+'resubmitted_from_violation_id',
+'resubmission_remarks',
     ];
 
 protected $casts = [
@@ -346,5 +348,26 @@ public function resolvedViolationType(): ?ViolationType
         ->whereRaw('LOWER(TRIM(violation_type)) = ?', [mb_strtolower($raw)])
         ->first();
 }
+/**
+ * Original rejected violation associated with this resubmission.
+ */
+public function resubmittedFrom(): BelongsTo
+{
+    return $this->belongsTo(
+        self::class,
+        'resubmitted_from_violation_id',
+        'violation_id'
+    );
+}
 
+/**
+ * Resubmissions created from this violation.
+ */
+public function resubmissions(): HasMany
+{
+    return $this->hasMany(
+        self::class,
+        'resubmitted_from_violation_id',
+        'violation_id'
+    )->latest('violation_id');
 }

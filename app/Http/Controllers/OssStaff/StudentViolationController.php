@@ -134,13 +134,14 @@ class StudentViolationController extends Controller
         $status = (string) $request->input('status', '');
         $status = in_array($status, ['pending', 'confirmed', 'denied', 'rejected'], true) ? $status : '';
 
-        $violations = Violation::with([
-                'student.studentInfo.program',
-                'student.studentInfo.year',
-                'student.studentInfo.section',
-                'violationType.violationCategory',
-                'evidence',
-            ])
+$violations = Violation::with([
+    'student.studentInfo.program',
+    'student.studentInfo.year',
+    'student.studentInfo.section',
+    'violationType.violationCategory',
+    'evidence',
+    'resubmissions',
+])
             ->where(function ($query) {
                 // Submitted Violations is the officer's tracker for Pending,
                 // Confirmed AND Rejected submissions, so denied rows are shown.
@@ -512,6 +513,13 @@ $violationType = $original->resolvedViolationType();
             $violationData = [
                 'user_id' => $original->user_id,
                 'student_number' => $original->student_number,
+                'status' => Violation::STATUS_PENDING,
+
+// Track the original rejected violation.
+'resubmitted_from_violation_id' => (int) $original->violation_id,
+
+// Preserve the administrator's rejection remarks.
+'resubmission_remarks' => trim((string) $original->review_remarks),
 'violation_type_id' => $violationType?->violation_type_id,                'violation_date' => $validated['violation_date'],
                 'description' => trim($validated['description']),
 'recorder_type' => 'admin',

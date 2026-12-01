@@ -111,25 +111,50 @@
                                     <x-admin.badge status="gray" :label="$violation->status" />
                                 @endif
                             </td>
-                            <td class="text-end pt-cell-actions" data-label="Review Note">
-                                @if($vStatus === 'denied')
-                                    <button type="button"
-                                        class="btn btn-sm admin-btn admin-btn-warning resubmit-trigger"
-                                        data-violation-id="{{ $violation->violation_id }}"
-                                        data-student-number="{{ $violation->student_number }}"
-                                        data-student-name="{{ optional($violation->student)->last_name ?? '' }}, {{ optional($violation->student)->first_name ?? '' }}"
-                                        data-violation-type="{{ optional($violation->violationType)->violation_type ?? $violation->violation_type_display }}"
-                                        data-violation-date="{{ $violation->violation_date ? \Carbon\Carbon::parse($violation->violation_date)->format('Y-m-d\TH:i') : '' }}"
-                                        data-description="{{ $violation->description ?? '' }}"
-                                        data-reason="{{ $violation->review_remarks ?? '' }}">
-                                        <i class="bi bi-arrow-repeat me-1"></i>Resubmit
-                                    </button>
-                                @elseif($violation->review_remarks)
-                                    <span class="small text-muted" title="{{ $violation->review_remarks }}">{{ \Illuminate\Support\Str::limit($violation->review_remarks, 60) }}</span>
-                                @else
-                                    <span class="text-muted small">—</span>
-                                @endif
-                            </td>
+ @if($vStatus === 'denied' && $violation->resubmissions->isEmpty())
+
+        {{-- Show the administrator's rejection reason --}}
+        <div class="small text-danger mb-1">
+            <strong>Admin rejection:</strong>
+            {{ $violation->review_remarks ?: 'No reason provided.' }}
+        </div>
+
+        {{-- Allow resubmission --}}
+        <button type="button"
+            class="btn btn-sm admin-btn admin-btn-warning resubmit-trigger"
+            data-violation-id="{{ $violation->violation_id }}"
+            data-student-number="{{ $violation->student_number }}"
+            data-student-name="{{ optional($violation->student)->last_name ?? '' }}, {{ optional($violation->student)->first_name ?? '' }}"
+            data-violation-type="{{ optional($violation->violationType)->violation_type ?? $violation->violation_type_display }}"
+            data-violation-date="{{ $violation->violation_date ? \Carbon\Carbon::parse($violation->violation_date)->format('Y-m-d\TH:i') : '' }}"
+            data-description="{{ $violation->description ?? '' }}"
+            data-reason="{{ $violation->review_remarks ?? '' }}">
+
+            <i class="bi bi-arrow-repeat me-1"></i>
+            Resubmit
+        </button>
+
+    @elseif($vStatus === 'denied' && $violation->resubmissions->isNotEmpty())
+
+        {{-- Already resubmitted: hide the Resubmit button --}}
+        <span class="badge bg-info text-dark">
+            Resubmitted as #{{ $violation->resubmissions->first()->violation_id }}
+        </span>
+
+    @elseif($violation->review_remarks)
+
+        <span class="small text-muted"
+            title="{{ $violation->review_remarks }}">
+            {{ \Illuminate\Support\Str::limit($violation->review_remarks, 60) }}
+        </span>
+
+    @else
+
+        <span class="text-muted small">—</span>
+
+    @endif
+
+</td>
                         </tr>
                     @empty
                         <tr>
