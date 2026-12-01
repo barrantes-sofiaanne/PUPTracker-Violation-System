@@ -68,6 +68,12 @@ class SecurityLoginController extends Controller
         return view('auth.security-login');
     }
 
+    /** Render the same protected login experience at the dedicated OSS URL. */
+    public function showOssStaffLoginForm()
+    {
+        return view('auth.security-login', ['portal' => self::PORTAL_OSS]);
+    }
+
     /**
      * Which mode of the shared page this request is for.
      *

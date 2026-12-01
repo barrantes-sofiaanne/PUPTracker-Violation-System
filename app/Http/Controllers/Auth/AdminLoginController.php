@@ -252,7 +252,7 @@ return $this->beginMfaForVerifiedAdmin($request, $mfaService, $admin);
         //
         // An OSS Staff member is an `admins` row on the `admin` guard, but their
         // login page is the SHARED Security + OSS Staff portal in its OSS mode
-        // (`security.login?portal=oss`), not the Administrator login. The
+        // (`oss.login`), not the Administrator login. The
         // decision is derived from the account's resolved ROLE through the
         // existing PortalLoginRedirect rule — the same one the MFA-cancel and
         // inactivity paths use — so a regular Administrator and an IT

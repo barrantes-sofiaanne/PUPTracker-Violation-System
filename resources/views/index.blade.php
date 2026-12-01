@@ -40,7 +40,7 @@
                 </span>
             </a>
 
-            <a href="{{ route('security.login', ['portal' => 'oss']) }}"
+            <a href="{{ route('oss.login') }}"
                class="ap-portal-card ap-portal-card--oss"
                data-portal-card
                data-portal-theme="oss">
