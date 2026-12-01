@@ -1,4 +1,6 @@
+
 FROM public.ecr.aws/docker/library/php:8.5.13-cli
+
 # Install system packages and PHP extensions
 RUN apt-get update && apt-get install -y \
     git \
@@ -34,8 +36,7 @@ RUN set -eux; \
         --filename=composer; \
     rm -f /tmp/composer-setup.php; \
     composer --version
-# Allow Composer plugins to run and configure process timeout
-# Limit parallel HTTP downloads to avoid GitHub rate-limiting (HTTP 429).
+
 ENV COMPOSER_ALLOW_SUPERUSER=1 \
     COMPOSER_PROCESS_TIMEOUT=1200 \
     COMPOSER_MAX_PARALLEL_HTTP=2
@@ -43,24 +44,30 @@ ENV COMPOSER_ALLOW_SUPERUSER=1 \
 # Install Node.js 22
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y nodejs
-# Install Oracle MySQL client tools for remote binlog access
+
+# Install Oracle MySQL client tools
 RUN curl -fsSL https://repo.mysql.com/RPM-GPG-KEY-mysql-2025 \
     | gpg --dearmor -o /usr/share/keyrings/mysql.gpg \
-    && echo "deb [signed-by=/usr/share/keyrings/mysql.gpg] https://repo.mysql.com/apt/debian/ trixie mysql-9.7-lts" \
+    && echo "deb [signed-by=/usr/share/keyrings/mysql.gpg] https://repo.mysql.com/apt/debian trixie mysql-9.7-lts" \
     > /etc/apt/sources.list.d/mysql.list \
     && apt-get update \
     && apt-get install -y mysql-community-client \
     && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
+
 RUN command -v mysqldump \
     && command -v mysqlbinlog \
     && mysqldump --version \
     && mysqlbinlog --version
-# Copy the entire Laravel application
+
+# Load PHP upload configuration
+COPY uploads.ini /usr/local/etc/php/conf.d/zz-uploads.ini
+
+# Copy Laravel application
 COPY . .
 
-# Install PHP dependencies with progressively longer retries to survive
-# transient GitHub HTTP 429 rate limiting.
+# Install PHP dependencies with retries
 RUN set -eux; \
     delays="15 30 60 120"; \
     attempts=0; \
@@ -75,8 +82,8 @@ RUN set -eux; \
         sleep "$delay"; \
     done
 
-# Verify PHP 8.5 and installed production dependencies
 RUN composer check-platform-reqs --no-dev
+
 # Build frontend assets
 RUN if [ -f package.json ]; then \
     npm ci && \
@@ -91,10 +98,8 @@ RUN mkdir -p \
     storage/logs \
     bootstrap/cache
 
-# Set permissions
 RUN chmod -R 775 storage bootstrap/cache
 
 EXPOSE 8080
 
-# Start Laravel
 CMD ["sh", "-c", "if [ \"${CLEAR_MAINTENANCE_ON_DEPLOY:-false}\" = \"true\" ]; then php artisan up; fi; exec php artisan serve --host=0.0.0.0 --port=${PORT:-8080}"]
