@@ -10,12 +10,43 @@
         max-height: calc(100vh - 2rem);
     }
 
-    .security-record-modal .modal-header {
-        background: linear-gradient(120deg, #7a0f1e 0%, #4a0209 65%, #c9981f 180%);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.15);
-        color: #fff;
-        padding: 1.1rem 1.25rem;
-    }
+.security-record-modal .modal-header {
+    position: relative;
+    background: #800000;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+    color: #fff;
+    padding: 1.1rem 4.5rem 1.1rem 1.25rem;
+}
+
+.security-record-modal .modal-header .btn-close {
+    position: absolute;
+    top: 50%;
+    right: 1rem;
+    transform: translateY(-50%);
+
+    width: 44px;
+    height: 44px;
+
+    margin: 0 !important;
+    padding: 0;
+
+    z-index: 10;
+
+    background-color: transparent !important;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23ffffff'%3e%3cpath d='M.293.293a1 1 0 0 1 1.414 0L8 6.586 14.293.293a1 1 0 1 1 1.414 1.414L9.414 8l6.293 6.293a1 1 0 1 1-1.414 1.414L8 9.414l-6.293 6.293-1.414 1.414L6.586 8 .293 1.707a1 1 0 0 1 0-1.414-1.414z'/%3e%3c/svg%3e") !important;
+
+    background-repeat: no-repeat !important;
+    background-position: center !important;
+    background-size: 1rem auto !important;
+
+    filter: none !important;
+    opacity: 0.9;
+}
+
+.security-record-modal .modal-header .btn-close:hover,
+.security-record-modal .modal-header .btn-close:focus-visible {
+    opacity: 1;
+}
 
     .security-record-modal .modal-header .modal-title,
     .security-record-modal .modal-header .modal-title i,
@@ -24,7 +55,7 @@
     }
 
     .security-record-modal .modal-body {
-        background: linear-gradient(180deg, #fffefa 0%, #fff7e3 100%);
+background: #ffffff;
         overflow-y: auto;
         max-height: calc(100vh - 220px);
     }
@@ -187,6 +218,319 @@
         border-color: #a24a55;
         box-shadow: none;
     }
+
+
+/* Unified Record Violation footer: keep Back and Next/Submit side-by-side on phones. */
+@media (max-width: 575.98px) {
+  .admin-record-modal .modal-footer,
+  .oss-staff-record-modal .modal-footer,
+  .security-record-modal .modal-footer {
+    display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: .5rem;
+    padding: .65rem max(.65rem, env(safe-area-inset-right)) calc(.65rem + env(safe-area-inset-bottom)) max(.65rem, env(safe-area-inset-left));
+  }
+  .admin-record-modal .modal-footer #backStep,
+  .oss-staff-record-modal .modal-footer #backStep,
+  .security-record-modal .modal-footer #backStep,
+  .admin-record-modal .modal-footer #nextStep,
+  .oss-staff-record-modal .modal-footer #nextStep,
+  .security-record-modal .modal-footer #nextStep,
+  .admin-record-modal .modal-footer #saveViolation,
+  .oss-staff-record-modal .modal-footer #saveViolation,
+  .security-record-modal .modal-footer #saveViolation {
+    flex: 0 1 auto !important; width: auto !important; min-width: 0; max-width: 100%; white-space: nowrap;
+  }
+  .admin-record-modal .modal-footer #saveViolation,
+  .oss-staff-record-modal .modal-footer #saveViolation,
+  .security-record-modal .modal-footer #saveViolation { order: 0 !important; }
+}
+
+
+/* Final responsive override: Record Violation modal (mobile/tablet safe area).
+   Keep the header and action buttons visible; only the form content scrolls. */
+@supports (height: 100dvh) {
+  .security-record-modal.modal-content { max-height: calc(100dvh - 1rem); }
+}
+.security-record-modal .modal-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.security-record-modal .modal-header,
+.security-record-modal .modal-footer {
+  flex: 0 0 auto;
+  position: relative;
+  z-index: 2;
+}
+.security-record-modal .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto !important;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+.security-record-modal .modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding-bottom: calc(.75rem + env(safe-area-inset-bottom, 0px));
+  background: #fffdf6;
+}
+.security-record-modal .modal-footer .btn,
+.security-record-modal .modal-header .btn-close {
+  min-height: 44px;
+  touch-action: manipulation;
+}
+.security-record-modal .modal-footer .btn { white-space: normal; }
+
+@media (max-width: 767.98px), (max-height: 600px) {
+  .security-record-modal.modal { padding: 0 !important; overflow: hidden; }
+  .security-record-modal .modal-dialog,
+  .security-record-modal .modal-dialog.modal-dialog-scrollable {
+    width: calc(100% - 1rem);
+    max-width: none;
+    height: calc(100dvh - 1rem);
+    max-height: calc(100dvh - 1rem);
+    margin: .5rem auto;
+  }
+  .security-record-modal .modal-content {
+    height: calc(100dvh - 1rem);
+    max-height: calc(100dvh - 1rem);
+    border-radius: .9rem;
+  }
+  .security-record-modal .modal-header {
+    padding: .8rem 3.5rem .8rem .9rem;
+    align-items: flex-start;
+  }
+  .security-record-modal .modal-header .modal-title {
+    min-width: 0;
+    font-size: clamp(1rem, 4.2vw, 1.2rem);
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+  }
+  .security-record-modal .modal-header small { line-height: 1.35; }
+  .security-record-modal .modal-body { padding: .75rem !important; }
+  .security-record-modal .modal-body .row { --bs-gutter-x: .75rem; }
+  .security-record-modal .modal-body .card { min-width: 0; }
+  .security-record-modal .modal-body input,
+  .security-record-modal .modal-body select,
+  .security-record-modal .modal-body textarea,
+  .security-record-modal .modal-body .form-control,
+  .security-record-modal .modal-body .form-select { max-width: 100%; min-width: 0; }
+  .security-record-modal .modal-footer {
+    flex-wrap: wrap !important;
+    justify-content: stretch;
+    gap: .45rem;
+    padding: .6rem .7rem calc(.6rem + env(safe-area-inset-bottom, 0px));
+  }
+  .security-record-modal .modal-footer > #backStep {
+    flex: 1 1 calc(50% - .45rem);
+    width: auto !important;
+    margin: 0 !important;
+  }
+  .security-record-modal .modal-footer > .ms-auto {
+    display: flex !important;
+    flex: 1 1 100%;
+    flex-wrap: wrap !important;
+    gap: .45rem;
+    width: 100%;
+    min-width: 0;
+    margin: 0 !important;
+  }
+  .security-record-modal .modal-footer > .ms-auto > .btn,
+  .security-record-modal .modal-footer > .ms-auto > .portal-btn,
+  .security-record-modal .modal-footer > .ms-auto > .admin-btn {
+    flex: 1 1 calc(50% - .45rem);
+    min-width: 0;
+    width: auto !important;
+    margin: 0 !important;
+    justify-content: center;
+  }
+  .security-record-modal .modal-footer #continueStep:not(.d-none),
+  .security-record-modal .modal-footer #nextStep:not(.d-none),
+  .security-record-modal .modal-footer #saveViolation:not(.d-none) {
+    flex: 1 1 100%;
+    width: 100% !important;
+    min-height: 46px;
+    order: 10;
+  }
+}
+
+@media (max-width: 359.98px) {
+  .security-record-modal .modal-footer > #backStep,
+  .security-record-modal .modal-footer > .ms-auto > .btn,
+  .security-record-modal .modal-footer > .ms-auto > .portal-btn,
+  .security-record-modal .modal-footer > .ms-auto > .admin-btn {
+    flex-basis: 100%;
+    width: 100% !important;
+  }
+}
+
+
+
+/* Final fix: keep the wizard actions visible and make only the form body scroll. */
+.security-record-modal.modal {
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch;
+}
+.security-record-modal .modal-dialog,
+.security-record-modal .modal-dialog.modal-dialog-scrollable {
+    display: flex !important;
+    flex-direction: column !important;
+    width: min(1160px, calc(100% - 2rem)) !important;
+    height: calc(100dvh - 2rem) !important;
+    max-height: calc(100dvh - 2rem) !important;
+    margin: 1rem auto !important;
+}
+.security-record-modal .modal-content {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: 100% !important;
+    overflow: hidden !important;
+}
+/* The form sits between the header and the modal body/footer, so it must also
+   be a flex column; otherwise its body cannot shrink and the footer gets pushed off-screen. */
+.security-record-modal .modal-content > form#violationForm {
+    display: flex !important;
+    flex: 1 1 auto !important;
+    flex-direction: column !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: hidden !important;
+}
+.security-record-modal .modal-header {
+    flex: 0 0 auto !important;
+    min-width: 0;
+    position: relative;
+    z-index: 2;
+}
+.security-record-modal .modal-body {
+    display: block !important;
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+}
+.security-record-modal .modal-footer {
+    display: flex !important;
+    flex: 0 0 auto !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+    gap: .5rem !important;
+    min-height: 0;
+    padding: .65rem .85rem calc(.65rem + env(safe-area-inset-bottom, 0px)) !important;
+    position: relative;
+    z-index: 3;
+    background: #fffdf6;
+}
+.security-record-modal .modal-footer > #backStep {
+    flex: 0 1 auto !important;
+    min-width: 5.5rem;
+    margin: 0 !important;
+}
+.security-record-modal .modal-footer > .ms-auto {
+    display: flex !important;
+    flex: 0 1 auto !important;
+    flex-wrap: wrap !important;
+    gap: .5rem !important;
+    min-width: 0;
+    margin-left: auto !important;
+}
+.security-record-modal .modal-footer .btn,
+.security-record-modal .modal-header .btn-close {
+    min-height: 44px;
+    touch-action: manipulation;
+}
+.security-record-modal .modal-footer .btn {
+    max-width: 100%;
+    white-space: normal !important;
+}
+@media (max-width: 767.98px), (max-height: 600px) {
+    .security-record-modal.modal { padding: 0 !important; }
+    .security-record-modal .modal-dialog,
+    .security-record-modal .modal-dialog.modal-dialog-scrollable {
+        width: calc(100% - 1rem) !important;
+        height: calc(100dvh - 1rem) !important;
+        max-height: calc(100dvh - 1rem) !important;
+        margin: .5rem auto !important;
+    }
+    .security-record-modal .modal-content { border-radius: .85rem !important; }
+    .security-record-modal .modal-header {
+        padding: .75rem 3.25rem .75rem .85rem !important;
+        align-items: flex-start;
+    }
+    .security-record-modal .modal-header .modal-title {
+        min-width: 0;
+        font-size: clamp(1rem, 4.2vw, 1.2rem);
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+    }
+    .security-record-modal .modal-header .btn-close {
+        position: absolute;
+        top: .6rem;
+        right: .6rem;
+    }
+    .security-record-modal .modal-body { padding: .75rem !important; }
+    .security-record-modal .modal-body .row { --bs-gutter-x: .75rem; }
+    .security-record-modal .modal-body .card { min-width: 0; }
+    .security-record-modal .modal-body input,
+    .security-record-modal .modal-body select,
+    .security-record-modal .modal-body textarea,
+    .security-record-modal .modal-body .form-control,
+    .security-record-modal .modal-body .form-select { max-width: 100%; min-width: 0; }
+    .security-record-modal .modal-footer {
+        justify-content: stretch !important;
+        gap: .4rem !important;
+        padding: .55rem .65rem calc(.55rem + env(safe-area-inset-bottom, 0px)) !important;
+    }
+    .security-record-modal .modal-footer > #backStep { flex: 1 1 calc(50% - .4rem) !important; }
+    .security-record-modal .modal-footer > .ms-auto {
+        flex: 1 1 100% !important;
+        width: 100%;
+        margin: 0 !important;
+        justify-content: stretch;
+    }
+    .security-record-modal .modal-footer > .ms-auto > .btn,
+    .security-record-modal .modal-footer > .ms-auto > .portal-btn,
+    .security-record-modal .modal-footer > .ms-auto > .admin-btn {
+        flex: 1 1 calc(50% - .4rem) !important;
+        min-width: 0;
+        margin: 0 !important;
+    }
+    .security-record-modal .modal-footer #continueStep:not(.d-none),
+    .security-record-modal .modal-footer #nextStep:not(.d-none),
+    .security-record-modal .modal-footer #saveViolation:not(.d-none) {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+        min-height: 46px;
+        order: 10;
+    }
+}
+@media (max-width: 359.98px) {
+    .security-record-modal .modal-footer > #backStep,
+    .security-record-modal .modal-footer > .ms-auto > .btn,
+    .security-record-modal .modal-footer > .ms-auto > .portal-btn,
+    .security-record-modal .modal-footer > .ms-auto > .admin-btn {
+        flex-basis: 100% !important;
+        width: 100% !important;
+    }
+}
+
 </style>
 
 <div class="modal fade security-record-modal"
@@ -215,6 +559,8 @@
                 @csrf
 
                 <input type="hidden" id="selectedStudentNumber" name="student_number">
+
+                <input type="hidden" id="selectedStudentId" name="student_id" value="">
 
                 <div class="modal-body">
                     <div class="row text-center mb-4">
@@ -324,7 +670,9 @@
 
                                     <div class="col-12">
                                         <label class="form-label fw-semibold">Description <span class="text-danger">*</span></label>
-                                        <textarea id="description" class="form-control" rows="4" placeholder="Enter violation description"></textarea>
+                                        <div id="smartDescriptionFields" class="d-none mb-3"></div>
+
+                                                                                <textarea id="description" class="form-control" rows="4" placeholder="Enter violation description"></textarea>
                                     </div>
 
                                     <div class="col-12">
@@ -521,11 +869,46 @@
                                         </div>
                                     </div>
                                 </div>
+<div class="col-12">
 
-                                <div class="alert alert-info small mt-3 mb-0">
-                                    <i class="bi bi-shield-exclamation me-1"></i>
-                                    This report will be sent to an administrator for review and confirmation.
-                                </div>
+    <div class="preview-box p-3">
+
+        <h6 class="fw-bold mb-2">
+            <i class="bi bi-person-check me-1"></i>
+            Student Identity Verification
+        </h6>
+
+        <div class="form-check">
+            <input
+                class="form-check-input"
+                type="checkbox"
+                id="identityConfirmation"
+                name="identity_confirmation"
+                value="1"
+            >
+
+            <label
+                class="form-check-label fw-semibold"
+                for="identityConfirmation"
+            >
+                I confirm that I have verified the identity of the selected
+                student using the student's institutional identification details.
+            </label>
+        </div>
+
+        <div class="small text-muted mt-2">
+            Verify the student's identification details before submitting
+            this violation for administrative review.
+        </div>
+
+    </div>
+
+</div>
+                               <div class="alert alert-info small mt-3 mb-0">
+    <i class="bi bi-shield-exclamation me-1"></i>
+    This report will be sent to an administrator for review and confirmation.
+    Your identity verification will be recorded with this violation.
+</div>
                             </div>
                         </div>
                     </div>
@@ -545,7 +928,7 @@
 <div class="modal fade security-notice-modal" id="securityNoticeModal" tabindex="-1" aria-labelledby="securityNoticeModalLabel" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content border-0 shadow-lg">
-            <div class="modal-header" style="background:linear-gradient(120deg,#7a0f1e 0%,#4a0209 65%,#c9981f 180%);">
+            <div class="modal-header" style="background:#800000;">
                 <h5 class="modal-title text-white fw-bold" id="securityNoticeModalLabel">
                     <i class="bi bi-shield-exclamation me-2"></i>Security Notice
                 </h5>
