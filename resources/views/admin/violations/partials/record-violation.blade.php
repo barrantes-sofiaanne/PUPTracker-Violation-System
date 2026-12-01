@@ -581,6 +581,11 @@ background: #800000 !important;
                     type="hidden"
                     id="selectedStudentNumber"
                     name="student_number">
+                    <input
+    type="hidden"
+    id="selectedStudentId"
+    name="student_id"
+/>
 
                 <div class="modal-body">
 
