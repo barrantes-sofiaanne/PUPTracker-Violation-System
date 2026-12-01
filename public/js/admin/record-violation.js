@@ -80,7 +80,117 @@ document.addEventListener("DOMContentLoaded", function () {
     const showAlert = (icon, title, text) => {
         Swal.fire({ icon, title, text });
     };
+    // ---------------------------------------------------------------
+    // SMART VIOLATION DESCRIPTION
+    // Generates editable descriptions from the selected violation type.
+    // Template example:
+    // "The student was observed with {hair_color} hair."
+    // ---------------------------------------------------------------
 
+    const violationDescriptionTemplates = new Map();
+
+    const descriptionFieldContainer = (() => {
+        const description = document.getElementById("description");
+
+        if (!description) return null;
+
+        let container = document.getElementById("smartDescriptionFields");
+
+        if (!container) {
+            container = document.createElement("div");
+            container.id = "smartDescriptionFields";
+            container.className = "mb-3 d-none";
+
+            description.parentElement.insertBefore(container, description);
+        }
+
+        return container;
+    })();
+
+    const formatDescriptionLabel = (key) => {
+        return key
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, (letter) => letter.toUpperCase());
+    };
+
+    const renderSmartDescriptionFields = (template) => {
+        const description = document.getElementById("description");
+
+        if (!description || !descriptionFieldContainer) return;
+
+        descriptionFieldContainer.innerHTML = "";
+        descriptionFieldContainer.classList.add("d-none");
+
+        if (!template || typeof template !== "string") return;
+
+        // Supports both {hair_color} and {{hair_color}}.
+        const placeholders = [
+            ...new Set(
+                [...template.matchAll(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g)].map(
+                    (match) => match[1],
+                ),
+            ),
+        ];
+
+        if (!placeholders.length) return;
+
+        descriptionFieldContainer.classList.remove("d-none");
+
+        const heading = document.createElement("label");
+        heading.className = "form-label fw-semibold";
+        heading.textContent = "Incident Details";
+
+        descriptionFieldContainer.appendChild(heading);
+
+        const fieldValues = {};
+
+        placeholders.forEach((key) => {
+            const wrapper = document.createElement("div");
+            wrapper.className = "mb-2";
+
+            const label = document.createElement("label");
+            label.className = "form-label";
+            label.textContent = formatDescriptionLabel(key);
+
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "form-control";
+            input.placeholder = `Enter ${formatDescriptionLabel(key).toLowerCase()}`;
+            input.dataset.descriptionField = key;
+
+            input.addEventListener("input", () => {
+                fieldValues[key] = input.value.trim();
+
+                let generatedDescription = template;
+
+                placeholders.forEach((placeholder) => {
+                    const value = fieldValues[placeholder] || "";
+
+                    const pattern = new RegExp(
+                        `\\{\\{?\\s*${placeholder}\\s*\\}?\\}`,
+                        "g",
+                    );
+
+                    generatedDescription = generatedDescription.replace(
+                        pattern,
+                        value,
+                    );
+                });
+
+                description.value = generatedDescription;
+                description.dispatchEvent(
+                    new Event("input", { bubbles: true }),
+                );
+            });
+
+            wrapper.appendChild(label);
+            wrapper.appendChild(input);
+            descriptionFieldContainer.appendChild(wrapper);
+        });
+
+        description.value = template;
+        description.dispatchEvent(new Event("input", { bubbles: true }));
+    };
     const stepPanels = [studentStep, violationStep, evidenceStep, reviewStep];
     const indicators = [
         studentIndicator,
@@ -1494,6 +1604,12 @@ document.addEventListener("DOMContentLoaded", function () {
     const resetModal = () => {
         stopCamera();
         document.getElementById("violationForm").reset();
+        violationDescriptionTemplates.clear();
+
+        if (descriptionFieldContainer) {
+            descriptionFieldContainer.innerHTML = "";
+            descriptionFieldContainer.classList.add("d-none");
+        }
         document.getElementById("selectedStudentNumber").value = "";
         document.getElementById("selectedStudentId").value = "";
         document.getElementById("previewCategory").textContent = "-";
@@ -1870,7 +1986,17 @@ document.addEventListener("DOMContentLoaded", function () {
                     '<option value="">Select Violation Type</option>';
 
                 types.forEach((type) => {
-                    violationTypeSelect.innerHTML += `<option value="${type.violation_type_id}">${type.violation_type}</option>`;
+                    const option = document.createElement("option");
+
+                    option.value = type.violation_type_id;
+                    option.textContent = type.violation_type;
+
+                    violationDescriptionTemplates.set(
+                        String(type.violation_type_id),
+                        type.violation_description || "",
+                    );
+
+                    violationTypeSelect.appendChild(option);
                 });
 
                 violationTypeSelect.disabled = false;
@@ -1890,6 +2016,15 @@ document.addEventListener("DOMContentLoaded", function () {
         const studentNumber =
             document.getElementById("selectedStudentId").value;
         const violationTypeId = this.value;
+        const descriptionTemplate =
+            violationDescriptionTemplates.get(String(violationTypeId)) || "";
+
+        renderSmartDescriptionFields(descriptionTemplate);
+
+        if (!violationTypeId) {
+            document.getElementById("description").value = "";
+            return;
+        }
 
         if (!studentNumber || !violationTypeId) {
             return;

@@ -558,7 +558,6 @@ background: #ffffff;
             <form id="violationForm">
                 @csrf
 
-                <input type="hidden" id="selectedStudentId" name="user_id">
                 <input type="hidden" id="selectedStudentNumber" name="student_number">
 
                 <div class="modal-body">
@@ -664,12 +663,14 @@ background: #ffffff;
 
                                     <div class="col-md-4">
                                         <label class="form-label fw-semibold">Violation Date <span class="text-danger">*</span></label>
-                                        <input id="violationDate" type="datetime-local" class="form-control">
+                                        <input id="violationDate" type="datetime-local" class="form-control" value="{{ now()->format('Y-m-d\TH:i') }}">
                                     </div>
 
                                     <div class="col-12">
                                         <label class="form-label fw-semibold">Description <span class="text-danger">*</span></label>
-                                        <textarea id="description" class="form-control" rows="4" placeholder="Enter violation description"></textarea>
+                                        <div id="smartDescriptionFields" class="d-none mb-3"></div>
+
+                                                                                <textarea id="description" class="form-control" rows="4" placeholder="Enter violation description"></textarea>
                                     </div>
 
                                     <div class="col-12">
