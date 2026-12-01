@@ -5,164 +5,132 @@ namespace App\Http\Requests;
 use App\Models\User;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\UploadedFile;
 
-/**
- * Validates the Administrator "Record Violation" submission.
- *
- * Replaces the inline $request->validate() block in
- * Admin\ViolationController::store with an identical, reusable rule set.
- * Authorization for recording a violation is handled by the auth:admin route
- * middleware (an authenticated administrator), not here.
- */
 class StoreViolationRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        // Authentication is enforced by the route middleware (auth:admin /
-        // auth:security). The request itself does not re-authorize so it can
-        // be shared by both the admin and security record-violation flows.
+        // Authentication and role authorization are enforced by route middleware.
         return true;
     }
 
     public function rules(): array
     {
         return [
-            'student_number' => [
-                'required',
-                'exists:users_tbl,student_number',
-            ],
-            'violation_type_id' => [
-                'required',
-                'exists:violation_type_tbl,violation_type_id',
-            ],
-            'violation_date' => [
-                'required',
-                'date',
-            ],
-            'description' => [
-                'required',
-                'string',
-                'max:1000',
-            ],
-            // Optional at the shared request layer because Security and OSS
-            // Staff use the same request class. The Admin controller enforces
-            // this flag for administrator-recorded violations.
-            'identity_confirmed' => [
-                'nullable',
-                'boolean',
-            ],
-            // Evidence is optional and reuses the existing evidence subsystem
-            // (camera-captured photos + secure PDF uploads), up to 5 files,
-            // 5MB each.
-            'evidence' => [
-                'nullable',
-                'array',
-                'max:5',
-            ],
-            'evidence.*' => [
-                'file',
-                'mimes:jpg,jpeg,png,pdf',
-                'max:5120',
-            ],
+            // The selected account ID is the required student identifier.
+            // Student number and other profile details may be incomplete.
+            'user_id' => ['required', 'integer', 'exists:users_tbl,user_id'],
+            'student_number' => ['nullable', 'string', 'max:50'],
+            'violation_type_id' => ['required', 'exists:violation_type_tbl,violation_type_id'],
+            'violation_date' => ['required', 'date'],
+            'description' => ['required', 'string', 'max:1000'],
+            'identity_confirmed' => ['nullable', 'boolean'],
+
+            // Existing evidence policy: up to 5 files, JPG/JPEG/PNG/PDF,
+            // maximum 5 MB per file.
+            'evidence' => ['nullable', 'array', 'max:5'],
+            'evidence.*' => ['file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
         ];
     }
 
-    /**
-     * ACTIVE-STUDENT RULE (server-side).
-     *
-     * A violation may only be recorded against an account whose PUPTracker
-     * status is Active. IDP authentication and the plain `exists` rule say
-     * nothing about whether the student may be acted upon, so the status is
-     * re-checked here — on the SERVER, not just in the UI.
-     *
-     * This closes the bypasses the rule is meant to prevent: a hand-crafted
-     * POST, an edited student number, a stale form left open after the account
-     * was deactivated, or a disabled button being re-enabled in devtools.
-     *
-     * Historically recorded violations are untouched; only NEW records are
-     * blocked.
-     */
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
-            // Manual evidence uploads are PDF-only. Camera-captured photos
-            // remain valid JPG/PNG evidence and are identified by capture_methods.
-            foreach ($this->file('evidence', []) as $index => $file) {
-                // A failed PHP upload can leave an UploadedFile with an empty
-                // or unreadable temporary path. Check validity before inspecting it.
-                if (! $file instanceof \Illuminate\Http\UploadedFile || ! $file->isValid()) {
-                    $validator->errors()->add(
-                        "evidence.$index",
-                        'This evidence file could not be uploaded. Please select it again and retry.'
-                    );
+            $this->addSpecificUploadErrors($validator);
 
-                    continue;
-                }
-
-                // Camera-captured JPG/PNG files remain allowed. Manually selected
-                // documents must be PDFs.
-                if ($this->input("capture_methods.$index") !== 'camera') {
-                    $path = $file->getRealPath();
-
-                    if (! is_string($path) || $path === '' || ! is_file($path) || ! is_readable($path)) {
-                        $validator->errors()->add(
-                            "evidence.$index",
-                            'The uploaded evidence file is unavailable. Please select it again.'
-                        );
-
-                        continue;
-                    }
-
-                    $extension = strtolower($file->getClientOriginalExtension());
-                    $mimeType = $file->getMimeType();
-
-                    if ($extension !== 'pdf' || $mimeType !== 'application/pdf') {
-                        $validator->errors()->add(
-                            "evidence.$index",
-                            'Only PDF documents may be selected in the document upload field.'
-                        );
-                    }
-                }
-            }
-
-            $studentNumber = $this->input('student_number');
-
-            if (! is_string($studentNumber) || trim($studentNumber) === '') {
-                // The `required` rule already reports this.
+            $userId = $this->input('user_id');
+            if (! is_numeric($userId) || $validator->errors()->has('user_id')) {
                 return;
             }
 
-            // Already failed the existence check -> no account to inspect.
-            if ($validator->errors()->has('student_number')) {
-                return;
-            }
-
-            $student = User::query()
-                ->where('student_number', $studentNumber)
-                ->first();
-
-            // Defensive: the exists rule passed but the row is gone (race).
+            $student = User::query()->find((int) $userId);
             if (! $student) {
-                $validator->errors()->add('student_number', 'The selected student does not exist.');
-
+                $validator->errors()->add('user_id', 'The selected student account does not exist.');
                 return;
             }
 
             if (! $student->isActiveAccount()) {
                 $validator->errors()->add(
-                    'student_number',
+                    'user_id',
                     'Violation cannot be recorded because this student account is inactive.'
                 );
             }
-
         });
+    }
+
+    /** Replace Laravel's generic upload error with the underlying PHP reason. */
+    private function addSpecificUploadErrors(Validator $validator): void
+    {
+        $contentLength = (int) $this->server('CONTENT_LENGTH', 0);
+        $postMaxBytes = $this->iniSizeToBytes((string) ini_get('post_max_size'));
+
+        // PHP may discard all form fields and files when post_max_size is exceeded.
+        if ($contentLength > 0 && $postMaxBytes > 0 && $contentLength > $postMaxBytes) {
+            $validator->errors()->add(
+                'evidence',
+                'The entire form submission exceeds the server post_max_size limit ('
+                    . ini_get('post_max_size')
+                    . '). Increase the PHP post_max_size setting or submit smaller files.'
+            );
+            return;
+        }
+
+        $files = $this->file('evidence', []);
+        if (! is_array($files)) {
+            $files = [$files];
+        }
+
+        foreach ($files as $index => $file) {
+            if (! $file instanceof UploadedFile || $file->isValid()) {
+                continue;
+            }
+
+            $field = 'evidence.' . $index;
+            $validator->errors()->forget($field);
+            $validator->errors()->add($field, $this->uploadErrorMessage($file->getError()));
+        }
+    }
+
+    private function uploadErrorMessage(int $errorCode): string
+    {
+        return match ($errorCode) {
+            UPLOAD_ERR_INI_SIZE => 'The file exceeds the server upload_max_filesize limit (' . ini_get('upload_max_filesize') . ').',
+            UPLOAD_ERR_FORM_SIZE => 'The file exceeds the maximum size allowed by the upload form.',
+            UPLOAD_ERR_PARTIAL => 'The file was only partially uploaded. Check your connection and try again.',
+            UPLOAD_ERR_NO_FILE => 'No file was received. Select the file again and retry.',
+            UPLOAD_ERR_NO_TMP_DIR => 'The server is missing its temporary upload directory. Please contact the system administrator.',
+            UPLOAD_ERR_CANT_WRITE => 'The server could not write the uploaded file to temporary storage. Please contact the system administrator.',
+            UPLOAD_ERR_EXTENSION => 'A PHP extension stopped the file upload. Please contact the system administrator.',
+            default => 'The file could not be uploaded (PHP upload error code: ' . $errorCode . '). Please try again or contact the system administrator.',
+        };
+    }
+
+    /** Convert PHP size notation (such as 8M or 512K) to bytes. */
+    private function iniSizeToBytes(string $value): int
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return 0;
+        }
+
+        $unit = strtolower(substr($value, -1));
+        $number = (float) $value;
+
+        return (int) match ($unit) {
+            'g' => $number * 1024 * 1024 * 1024,
+            'm' => $number * 1024 * 1024,
+            'k' => $number * 1024,
+            default => $number,
+        };
     }
 
     public function messages(): array
     {
         return [
-            'student_number.required' => 'A student number is required.',
-            'student_number.exists' => 'The selected student does not exist.',
+            'user_id.required' => 'Please select a student account.',
+            'user_id.integer' => 'The selected student account is invalid.',
+            'user_id.exists' => 'The selected student account does not exist.',
             'violation_type_id.required' => 'A violation type is required.',
             'violation_type_id.exists' => 'The selected violation type is invalid.',
             'violation_date.required' => 'The violation date and time is required.',
@@ -170,7 +138,8 @@ class StoreViolationRequest extends FormRequest
             'description.required' => 'An incident description is required.',
             'description.max' => 'The description may not exceed 1000 characters.',
             'evidence.max' => 'You may attach up to 5 evidence files.',
-            'evidence.*.mimes' => 'Evidence must be a JPG, PNG, or PDF file.',
+            'evidence.*.uploaded' => 'The file upload failed. Please check the file and try again.',
+            'evidence.*.mimes' => 'Evidence must be a JPG, JPEG, PNG, or PDF file.',
             'evidence.*.max' => 'Each evidence file may not exceed 5MB.',
         ];
     }
