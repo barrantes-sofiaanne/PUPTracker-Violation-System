@@ -2080,7 +2080,16 @@ document.addEventListener("DOMContentLoaded", function () {
         const studentNumber =
             document.getElementById("selectedStudentId").value;
         const violationTypeId = document.getElementById("violationType").value;
-        const violationDate = document.getElementById("violationDate").value;
+        const now = new Date();
+        const localDateTime = new Date(
+            now.getTime() - now.getTimezoneOffset() * 60000,
+        )
+            .toISOString()
+            .slice(0, 16);
+
+        const violationDate = localDateTime;
+
+        document.getElementById("violationDate").value = violationDate;
         const description = document.getElementById("description").value.trim();
 
         if (

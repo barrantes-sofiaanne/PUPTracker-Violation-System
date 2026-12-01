@@ -2105,6 +2105,9 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
 
+        // Refresh violation date/time to the current Philippine time.
+        setCurrentPhTime();
+
         const studentNumber =
             document.getElementById("selectedStudentId").value;
         const violationTypeId = document.getElementById("violationType").value;
