@@ -29,13 +29,18 @@
             </div>
         </div>
         <div class="col-lg-4">
-            <div class="border rounded-3 bg-light p-3 h-100">
-                <small class="text-muted d-block">Disciplinary Summary</small>
-                <div class="fw-bold text-danger mt-2">{{ $totalViolations }} total violations</div>
-                <div class="small text-muted mt-1">
-                    {{ $majorViolations }} major · {{ $outstandingSanctions }} outstanding · {{ $completedSanctions }} completed
-                </div>
-            </div>
+           <div class="border rounded-3 bg-light p-3 h-100">
+    <small class="text-muted d-block">Disciplinary Summary</small>
+
+    <div class="fw-bold text-danger mt-2">
+        {{ $totalViolations }} total violations
+    </div>
+
+    <div class="small text-muted mt-1">
+        {{ $outstandingSanctions }} outstanding ·
+        {{ $completedSanctions }} completed
+    </div>
+</div>
         </div>
     </div>
 
