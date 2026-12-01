@@ -1,26 +1,21 @@
-{{--
-    Shared Security + OSS Staff login (one route: /security/login).
-    "?portal=oss" switches the branding to the OSS Staff module; the credentials
-    still post to the same route, which decides the account type.
---}}
+{{-- Security and OSS Staff share the same authentication logic but have distinct login URLs. --}}
 @extends('layouts.auth-portal', [
-    'title' => request()->query('portal') === 'oss'
-        ? 'OSS Staff Portal'
-        : 'Security Portal',
-    'portal' => request()->query('portal') === 'oss'
-        ? 'oss'
-        : 'security',
+    'title' => (($portal ?? request()->query('portal')) === 'oss' || request()->is('oss/login')) ? 'OSS Staff Portal' : 'Security Portal',
+    'portal' => (($portal ?? request()->query('portal')) === 'oss' || request()->is('oss/login')) ? 'oss' : 'security',
 ])
+@php
+    $isOssPortal = ($portal ?? request()->query('portal')) === 'oss' || request()->is('oss/login');
+@endphp
 
 @section('ap-content')
     <div class="ap-login">
 
         <span class="ap-icon" aria-hidden="true">
-            <i class="bi {{ request()->query('portal') === 'oss' ? 'bi-people-fill' : 'bi-shield-fill-check' }}"></i>
+            <i class="bi {{ $isOssPortal ? 'bi-people-fill' : 'bi-shield-fill-check' }}"></i>
         </span>
 
         <h2 class="ap-heading">
-            {{ request()->query('portal') === 'oss' ? 'OSS Staff Portal' : 'Security Portal' }}
+            {{ $isOssPortal ? 'OSS Staff Portal' : 'Security Portal' }}
         </h2>
         <p class="ap-subtitle">Sign in to your account.</p>
 
@@ -33,7 +28,7 @@
             </div>
         @endif
 
-        <form action="{{ route('security.login.post') }}"
+        <form action="{{ $isOssPortal ? route('oss.login.post') : route('security.login.post') }}"
               method="POST"
               autocomplete="off"
               class="ap-form">
@@ -46,7 +41,7 @@
                  cross modules. --}}
             <input type="hidden"
                    name="portal"
-                   value="{{ request()->query('portal') === 'oss' ? 'oss' : 'security' }}">
+                   value="{{ $isOssPortal ? 'oss' : 'security' }}">
 
             @if($errors->has('login'))
                 <div class="ap-alert" role="alert">
@@ -115,7 +110,7 @@
             {{-- Remember Me remains on the existing MFA verification screen. --}}
 
             <div class="ap-row">
-                <a href="{{ route('password.request', ['guard' => 'security'] + (request()->query('portal') === 'oss' ? ['portal' => 'oss'] : [])) }}" class="ap-link">
+                <a href="{{ route('password.request', ['guard' => 'security'] + ($isOssPortal ? ['portal' => 'oss'] : [])) }}" class="ap-link">
                     Forgot password?
                 </a>
             </div>

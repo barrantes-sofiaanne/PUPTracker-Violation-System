@@ -257,14 +257,7 @@
                                         <td class="text-end user-action-cell">
 <div class="user-action-group">
 
-    <a
-        href="{{ route('admin.students.show', $student->user_id) }}"
-        class="admin-btn admin-btn-neutral admin-btn-sm user-action-btn"
-        title="Open the student record to manage the PUP IDP link."
-    >
-        <i class="bi bi-person-badge me-1"></i>
-        IDP
-    </a>
+
 
     <button
         class="admin-btn admin-btn-view admin-btn-sm user-action-btn editStudentBtn"
@@ -933,7 +926,7 @@ document.getElementById('section_id').value = this.dataset.section;
             toggleEditLadderizedField(document.getElementById('program_id'));
         }
 
-        const updateUrlTemplate = @json(route('admin.students.update', ['user_id' => '__USER_ID__']));
+        const updateUrlTemplate = "{{ route('admin.students.update', ['user_id' => '__USER_ID__']) }}";
 
 document.getElementById('editStudentForm').action =
     updateUrlTemplate.replace('__USER_ID__', encodeURIComponent(this.dataset.id));

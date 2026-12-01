@@ -157,6 +157,17 @@ Route::post('/security/logout', [SecurityLoginController::class, 'logout'])
     ->middleware('auth:security')
     ->name('security.logout');
 
+// Dedicated OSS Staff login URL. It reuses the existing shared authentication
+// controller and MFA flow, while keeping the OSS Staff portal URL separate.
+Route::get('/oss/login', [SecurityLoginController::class, 'showOssStaffLoginForm'])
+    ->middleware('guest:admin')
+    ->name('oss.login');
+
+Route::post('/oss/login', [SecurityLoginController::class, 'login'])
+    ->middleware('guest:admin')
+    ->middleware('throttle:5,1')
+    ->name('oss.login.post');
+
 Route::get('/mfa/verify', [MfaController::class, 'show'])
     ->name('mfa.verify.show');
 
