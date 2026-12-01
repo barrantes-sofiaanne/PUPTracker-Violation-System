@@ -93,7 +93,13 @@
             id="violation_description"
             name="violation_description"
             rows="4"
-            placeholder="Enter description (optional)"></textarea>
+            placeholder="Example: The student was observed with {hair_color} hair, which does not comply with the grooming guidelines."></textarea>
+
+        <small class="form-text text-muted">
+            For Prohibited Clothing, use placeholders in curly braces to collect incident details.
+            Example: {hair_color}, {uniform_item}, {observed_item}, or {details}.
+            Staff will enter these details and generate an editable suggested description.
+        </small>
 
         <div
             class="invalid-feedback"
@@ -101,53 +107,29 @@
         </div>
     </div>
 
-    <!-- Resolution + Severity -->
-    <div class="row g-3">
+<!-- Resolution Number -->
+<div class="row g-3">
 
-        <div class="col-md-8">
+    <div class="col-12">
 
-            <label
-                for="resolution_number"
-                class="form-label">
+        <label
+            for="resolution_number"
+            class="form-label">
 
-                Resolution Number
+            Resolution Number
 
-            </label>
+        </label>
 
-            <input
-                type="text"
-                class="form-control"
-                id="resolution_number"
-                name="resolution_number"
-                placeholder="Example: Board Resolution No. 2024-001">
-
-        </div>
-
-        <div class="col-md-4">
-
-            <label
-                for="severity_level"
-                class="form-label">
-
-                Severity Level
-
-            </label>
-
-            <select
-                class="form-select"
-                id="severity_level"
-                name="severity_level"
-                required>
-
-                <option value="1">Level 1</option>
-                <option value="2">Level 2</option>
-                <option value="3">Level 3</option>
-
-            </select>
-
-        </div>
+        <input
+            type="text"
+            class="form-control"
+            id="resolution_number"
+            name="resolution_number"
+            placeholder="Example: Board Resolution No. 2024-001">
 
     </div>
+
+</div>
 
 </div>
 

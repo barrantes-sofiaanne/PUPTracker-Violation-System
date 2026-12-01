@@ -6,50 +6,33 @@ use App\Http\Controllers\Controller;
 use App\Http\Controllers\OssStaff\Concerns\ResolvesOssStaffActor;
 use App\Models\EvidenceSecurityEvent;
 use App\Models\Program;
-use App\Models\User;
-use App\Models\Violation;
 use App\Models\ViolationCategory;
-use App\Models\ViolationEvidence;
 use App\Models\ViolationType;
 use App\Models\Year;
 use App\Services\EvidenceSecurityService;
-use App\Services\ViolationRecordingService;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use App\Models\User;
+use App\Models\Violation;
+use App\Models\ViolationEvidence;
 
-/**
- * OSS Staff violation recording.
- *
- * Operationally the same workflow the Security module provides (student record
- * lookup, the 4-step record-violation wizard, the submitted-violations tracker,
- * the report + PDF export, evidence viewing and the capture security events),
- * but the ACTOR is an OSS Staff ADMIN account:
- *
- *   recorder_type = 'admin'
- *   recorder_id   = the OSS Staff admin id
- *   recorder_name = the OSS Staff member's full name
- *   uploader_type = 'admin'
- *   uploader_id   = the OSS Staff admin id
- *   audit actor   = 'admin'
- *
- * `recorded_by_security_id` is deliberately NEVER written here — that column
- * addresses the Security account that recorded a row, and an OSS Staff member
- * is not a Security account.
- *
- * The shared, identity-free logic (evidence storage, report building, PDF
- * rendering, offense-level/type lookups) lives in
- * {@see ViolationRecordingService} so the two modules cannot drift apart while
- * keeping separate audit identities.
- */
 class StudentViolationController extends Controller
 {
     use ResolvesOssStaffActor;
 
-    public function __construct(private readonly ViolationRecordingService $recording)
+    /**
+     * Identity-free recording helpers (evidence pipeline, report content, PDF
+     * rendering, offense-level/type lookups) shared with the Security module.
+     *
+     * The actor is NOT read from this service: this controller always supplies
+     * 'admin' + the OSS Staff admin id itself, so an OSS Staff actor can never
+     * be mislabelled as Security (or the reverse).
+     */
+    public function __construct(private readonly \App\Services\ViolationRecordingService $recording)
     {
     }
 
@@ -61,16 +44,20 @@ class StudentViolationController extends Controller
      */
     private function evidenceDisk(): \Illuminate\Filesystem\FilesystemAdapter
     {
-        return $this->recording->evidenceDisk();
+        /** @var \Illuminate\Filesystem\FilesystemAdapter $disk */
+        $disk = \App\Support\Storage\EvidenceDisk::disk();
+
+        return $disk;
     }
 
     /**
      * Display the Violations page.
      *
      * The page carries two tabs: "Student Record" (the listing below) and
-     * "Submitted Violations" (the OSS Staff member's own submission tracker).
-     * This single action supplies both datasets and `?tab=submitted` selects
-     * the tracker tab.
+     * "Submitted Violations" (the officer's own submission tracker). The
+     * tracker used to be a standalone page with its own sidebar entry; its
+     * content now lives inside the tab, so this single action supplies both
+     * datasets and `?tab=submitted` selects the tracker tab.
      */
     public function index(Request $request)
     {
@@ -81,10 +68,11 @@ class StudentViolationController extends Controller
     }
 
     /**
-     * Legacy entry point for the standalone Submitted Violations URL.
+     * Legacy entry point for the former standalone Submitted Violations page.
      *
-     * Keeps existing notification deep links and bookmarks working by
-     * rendering the combined Violations page with the tracker tab selected.
+     * That page was removed, so this renders the combined Violations page with
+     * the "Submitted Violations" tab selected. Keeping the route means existing
+     * notification deep links and bookmarks still land on the right tab.
      */
     public function submitted(Request $request)
     {
@@ -142,7 +130,7 @@ class StudentViolationController extends Controller
         $programs = Program::orderBy('program_name')->get(['program_id', 'program_name']);
         $years = Year::orderBy('year')->get(['year_id', 'year']);
 
-        // ---- Submitted Violations tab: the OSS Staff member's own submissions
+        // ---- Submitted Violations tab: the officer's own submissions -------
         $status = (string) $request->input('status', '');
         $status = in_array($status, ['pending', 'confirmed', 'denied', 'rejected'], true) ? $status : '';
 
@@ -154,8 +142,8 @@ class StudentViolationController extends Controller
                 'evidence',
             ])
             ->where(function ($query) {
-                // Submitted Violations is the tracker for Pending, Confirmed AND
-                // Rejected submissions, so denied rows are shown.
+                // Submitted Violations is the officer's tracker for Pending,
+                // Confirmed AND Rejected submissions, so denied rows are shown.
                 $this->applyRecorderScope($query, true);
             })
             ->when($status !== '', function ($query) use ($status) {
@@ -220,27 +208,33 @@ class StudentViolationController extends Controller
      *   - confirmed -> "Confirmed"
      *   - denied    -> "Rejected"
      * Pending/unreviewed recordings are intentionally NOT shown on the student
-     * record until the administrator has reviewed them; the OSS Staff member
-     * tracks those in "Submitted Violations".
+     * record until the administrator has reviewed them; the officer tracks
+     * those in "Submitted Violations".
      */
-    public function show(string $student_number)
+    public function show(int $user_id)
     {
-        $student = User::where('student_number', $student_number)
-            ->with(['violations' => function ($query) {
+        // Identified by the INTERNAL account id (users_tbl.user_id), matching
+        // Admin and Security. `student_number` is optional display data and is
+        // never a route key or lookup key.
+        $student = User::with(['violations' => function ($query) {
                 // Denied rows are included so an administrator REJECTION is
                 // reflected on the record rather than silently disappearing.
                 $this->applyRecorderScope($query, true);
 
-                // Only reviewed rows reflect on the record: Confirmed (approved)
-                // and Denied (rejected). Pending rows are still awaiting review.
-                $query->whereIn('status', [
-                    Violation::STATUS_CONFIRMED,
-                    Violation::STATUS_DENIED,
-                ]);
+// Show all current review states so the Security Officer can see the
+// same status as the Submitted Violations tab.
+//
+// Pending rows are visible for status tracking but remain excluded from
+// official/effective violation calculations by the Violation model.
+$query->whereIn('status', [
+    Violation::STATUS_PENDING,
+    Violation::STATUS_CONFIRMED,
+    Violation::STATUS_DENIED,
+]);
 
                 $query->latest('violation_date');
             }, 'violations.violationType.violationCategory'])
-            ->firstOrFail();
+            ->findOrFail($user_id);
 
         $violations = $student->violations;
 
@@ -251,17 +245,13 @@ class StudentViolationController extends Controller
             $highlightViolationId = 0;
         }
 
-        $violationStats = $this->getViolationStats($student_number);
+        $violationStats = $this->getViolationStats($student);
 
         return view('oss-staff.violations.show', compact('student', 'violations', 'violationStats', 'highlightViolationId'));
     }
 
     /**
-     * Search for students.
-     *
-     * Identical to the Security module's search: the student directory and the
-     * violation count describe the STUDENT, not the recorder, so they are not
-     * restricted to this account's own recordings.
+     * Search for students
      */
     public function search(Request $request)
     {
@@ -271,9 +261,15 @@ class StudentViolationController extends Controller
             return response()->json([]);
         }
 
-        $students = User::where('student_number', 'like', "%{$query}%")
-            ->orWhere('first_name', 'like', "%{$query}%")
-            ->orWhere('last_name', 'like', "%{$query}%")
+        $students = User::where(function ($inner) use ($query) {
+                // Grouped so a search that matches nothing cannot fall through
+                // to "every student", and a student with no student number is
+                // still findable by name.
+                $term = "%{$query}%";
+                $inner->where('student_number', 'like', $term)
+                    ->orWhere('first_name', 'like', $term)
+                    ->orWhere('last_name', 'like', $term);
+            })
             ->with([
                 'violations',
                 'studentInfo.program',
@@ -285,14 +281,22 @@ class StudentViolationController extends Controller
             ->limit(10)
             ->get();
 
-        return response()->json($students->map(function ($student) {
+        return response()->json($students->map(function (User $student) {
             return [
-                'id' => $student->student_number,
+                'id' => $student->user_id,
+                'user_id' => $student->user_id,
                 'student_number' => $student->student_number,
                 'first_name' => $student->first_name,
                 'middle_name' => $student->middle_name,
                 'last_name' => $student->last_name,
-                'text' => "{$student->student_number} - {$student->last_name}, {$student->first_name}",
+                'name_suffix' => $student->name_suffix,
+                // Display-only label. Name fields and the student number are
+                // both optional, so neither may produce a broken label.
+                'display_name' => $student->formal_name,
+                'text' => trim(
+                    ($student->student_number ? $student->student_number . ' - ' : '')
+                    . ($student->formal_name !== '' ? $student->formal_name : 'Name unavailable')
+                ),
                 'violations_count' => $student->violations_count,
                 // PUPTracker ACCOUNT status — the client warns before recording
                 // a violation for an inactive student. The server independently
@@ -324,12 +328,12 @@ class StudentViolationController extends Controller
     public function previewViolation(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'student_number' => ['required', 'string'],
+            'user_id' => ['required', 'integer', 'exists:users_tbl,user_id'],
             'violation_type_id' => ['required', 'integer'],
         ]);
 
         $preview = $this->recording->previewViolationData(
-            $validated['student_number'],
+            (int) $validated['user_id'],
             (int) $validated['violation_type_id']
         );
 
@@ -346,15 +350,24 @@ class StudentViolationController extends Controller
     {
         $validated = $request->validated();
 
+        $student = User::findOrFail((int) $validated['user_id']);
+        $validated['student_number'] = $student->student_number;
+
         $violationType = ViolationType::findOrFail($validated['violation_type_id']);
 
         DB::beginTransaction();
 
         try {
-            $exists = Violation::where('student_number', $validated['student_number'])
+            // Serialize simultaneous recordings for the same student so two
+            // requests cannot derive the same offense position.
+            app(\App\Services\OffenseNumberService::class)->lockStudent((int) $student->user_id);
+
+            $exists = Violation::where('user_id', $student->user_id)
                 ->where(function ($query) use ($violationType) {
-                    $query->where('violation_type', (string) $violationType->violation_type_id)
-                        ->orWhere('violation_type', $violationType->violation_type);
+                    $query->where(
+    'violation_type_id',
+    $violationType->violation_type_id
+);
                 })
                 ->whereDate('violation_date', Carbon::parse($validated['violation_date'])->toDateString())
                 // A denied violation should not block re-recording the same real
@@ -373,32 +386,39 @@ class StudentViolationController extends Controller
             $ossStaffId = $this->ossStaffId();
             $ossStaffLabel = $this->ossStaffName();
 
-            $violation = Violation::create([
-                'student_number' => $validated['student_number'],
-                'violation_type' => $violationType->violation_type_id,
-                'violation_date' => $validated['violation_date'],
-                'description' => trim($validated['description']),
-                // `recorder_id` references admins.id and the OSS Staff account
-                // IS an admins row, so the identity is persisted directly.
-                'recorder_id' => $ossStaffId,
-                'recorder_type' => 'admin',
-                'recorder_name' => $ossStaffLabel,
+            $violationData = [
+                'user_id' => $student->user_id,
+'student_number' => $student->student_number,
+'violation_type_id' => $violationType->violation_type_id,
+'violation_date' => $validated['violation_date'],
+'description' => trim($validated['description']),
+
+'identity_verified' => true,
+'identity_verified_at' => now(),
+'identity_verified_by_type' => 'admin',
+'identity_verified_by_id' => $ossStaffId,
+                // recorder_id references admins.id and the OSS Staff account IS
+                // an admins row, so the identity is persisted directly.
+'recorder_type' => 'admin',
+'recorder_id' => $ossStaffId,
+'recorder_name' => $ossStaffLabel,
                 // OSS-Staff-recorded violations are sent to the admin for
                 // confirmation before they count toward the student's record.
                 'status' => Violation::STATUS_PENDING,
-            ]);
+            ];
 
             // `recorded_by_security_id` is intentionally NOT set: it addresses
             // the SECURITY account that recorded a row, and OSS Staff is an
-            // admin account. Writing it here would falsely identify the OSS
-            // Staff member as Security.
+            // admin account.
+
+            $violation = Violation::create($violationData);
 
             // Store supporting evidence privately (never public) and keep the
             // DB rows in the same transaction so a storage failure rolls back.
             $captureSessionId = $request->input('capture_session_id')
                 ? (string) $request->input('capture_session_id')
                 : null;
-            $this->recording->storeEvidence($violation, $request, 'admin', $ossStaffId, $captureSessionId);
+            $this->storeEvidence($violation, $request, $ossStaffId, $captureSessionId);
 
             DB::commit();
 
@@ -438,7 +458,7 @@ class StudentViolationController extends Controller
                 'line' => $exception->getLine(),
             ]);
 
-            return \App\Support\Responses::unexpectedError();
+return \App\Support\Responses::unexpectedError();
         }
     }
 
@@ -454,7 +474,8 @@ class StudentViolationController extends Controller
      */
     public function resubmitViolation(Request $request, int $violationId)
     {
-        if (! $this->ossStaffUser()) {
+        $ossStaff = $this->ossStaffUser();
+        if (! $ossStaff) {
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
@@ -479,31 +500,34 @@ class StudentViolationController extends Controller
             'evidence.*' => ['file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
         ]);
 
-        $violationType = $original->resolvedViolationType() ?? ViolationType::find($original->violation_type);
-
+$violationType = $original->resolvedViolationType();
         DB::beginTransaction();
 
         try {
+            app(\App\Services\OffenseNumberService::class)->lockStudent((int) $original->user_id);
+
             $ossStaffId = $this->ossStaffId();
             $ossStaffLabel = $this->ossStaffName();
 
-            $violation = Violation::create([
+            $violationData = [
+                'user_id' => $original->user_id,
                 'student_number' => $original->student_number,
-                'violation_type' => $violationType?->violation_type_id ?? $original->violation_type,
-                'violation_date' => $validated['violation_date'],
+'violation_type_id' => $violationType?->violation_type_id,                'violation_date' => $validated['violation_date'],
                 'description' => trim($validated['description']),
-                'recorder_id' => $ossStaffId,
-                'recorder_type' => 'admin',
-                'recorder_name' => $ossStaffLabel,
+'recorder_type' => 'admin',
+'recorder_id' => $ossStaffId,
+'recorder_name' => $ossStaffLabel,
                 'status' => Violation::STATUS_PENDING,
-            ]);
+            ];
 
             // `recorded_by_security_id` is deliberately NOT set (see store()).
+
+            $violation = Violation::create($violationData);
 
             $captureSessionId = $request->input('capture_session_id')
                 ? (string) $request->input('capture_session_id')
                 : null;
-            $this->recording->storeEvidence($violation, $request, 'admin', $ossStaffId, $captureSessionId);
+            $this->storeEvidence($violation, $request, $ossStaffId, $captureSessionId);
 
             DB::commit();
 
@@ -542,6 +566,19 @@ class StudentViolationController extends Controller
         }
     }
 
+    /**
+     * Store uploaded evidence for a violation privately and record audit/security
+     * events. Runs inside the caller's DB transaction.
+     *
+     * The implementation is the SHARED, identity-free one, called with the
+     * OSS Staff actor explicitly ('admin' + the OSS Staff admin id) so this
+     * module's audit identity is never attributed to Security.
+     */
+    private function storeEvidence(Violation $violation, Request $request, ?int $ossStaffId, ?string $captureSessionId = null): void
+    {
+        $this->recording->storeEvidence($violation, $request, 'admin', $ossStaffId, $captureSessionId);
+    }
+
     public function report(Request $request)
     {
         $report = $this->buildReportPayload($request);
@@ -561,9 +598,9 @@ class StudentViolationController extends Controller
     }
 
     /**
-     * Assemble the report data. The report content, ordering and filters come
-     * from the shared {@see ViolationRecordingService}; only the "reported by"
-     * identity is module-specific.
+     * Assemble the report data. This is the SINGLE source of the report's
+     * content, ordering and filters — shared by the HTML view and the PDF
+     * export so the two can never diverge.
      *
      * @return array<string, mixed>
      */
@@ -589,6 +626,8 @@ class StudentViolationController extends Controller
             }
         );
 
+        $reportedBy = $this->ossStaffName();
+
         $filtersApplied = match ($period) {
             'today' => 'Today (PHT)',
             'last7' => 'Last 7 Days',
@@ -602,16 +641,42 @@ class StudentViolationController extends Controller
             'reportStudents' => $reportStudents,
             'generatedAt' => $this->recording->phtNow(),
             'filtersApplied' => $filtersApplied,
-            'reportedBy' => $this->ossStaffName(),
+            'reportedBy' => $reportedBy,
         ];
     }
 
     /**
-     * Get violation statistics for a student.
+     * Render the SAME report as a downloadable PDF.
+     *
+     * The report Blade view already declares its own `@page { size ... margin }`
+     * rule and a 100%-width table with fixed column widths, so it is reused
+     * verbatim as the PDF template — report content, ordering, sections and
+     * filters are all preserved. Only the output format changes. Uses mPDF,
+     * which the project already ships (no new dependency).
+     *
+     * The template must stay self-contained: mPDF resolves every remote URL
+     * while writing the document, so a remote stylesheet or logo makes this
+     * request hang (the page appeared to "just load") whenever the server could
+     * not reach that host.
+     *
+     * The rendering itself is the shared, identity-free implementation.
      */
-    private function getViolationStats(string $student_number)
+    private function reportPdf(array $report): \Symfony\Component\HttpFoundation\Response
     {
-        $violations = Violation::where('student_number', $student_number)
+        return $this->recording->reportPdf(
+            $report,
+            'oss-staff.violations.report',
+            'oss-staff.violations.students',
+            'OSS Staff'
+        );
+    }
+
+    /**
+     * Get violation statistics for a student
+     */
+    private function getViolationStats(User $student)
+    {
+        $violations = Violation::where('user_id', $student->user_id)
             ->where(function ($query) {
                 $this->applyRecorderScope($query);
             })
@@ -632,10 +697,10 @@ class StudentViolationController extends Controller
 
         $severityCounts = (clone $violations)
             ->leftJoin(
-                'violation_type_tbl',
-                'violation_tbl.violation_type',
-                '=',
-                'violation_type_tbl.violation_type_id'
+    'violation_type_tbl',
+    'violation_tbl.violation_type_id',
+    '=',
+    'violation_type_tbl.violation_type_id'
             )
             ->selectRaw('COALESCE(violation_type_tbl.severity_level, 0) as severity_level, COUNT(*) as count')
             ->groupBy('severity_level')
@@ -735,6 +800,8 @@ class StudentViolationController extends Controller
             abort(403);
         }
 
+        $disk = $this->evidenceDisk();
+
         if (! $evidence->disk_path) {
             return \App\Services\PrivateFileResponder::stream(
                 'evidence',
@@ -761,4 +828,5 @@ class StudentViolationController extends Controller
             ['evidence_id' => $evidence->evidence_id ?? null]
         );
     }
+
 }

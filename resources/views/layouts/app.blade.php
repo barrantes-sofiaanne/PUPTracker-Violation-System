@@ -40,6 +40,7 @@
 
     <!-- Global JS -->
     <script src="{{ asset('js/app.js') }}"></script>
+    <script src="{{ asset('js/logout.js') }}"></script>
 
     @include('partials.sweetalert')
 

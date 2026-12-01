@@ -14,13 +14,19 @@ class ViolationType extends Model
 
     public $timestamps = false;
 
- protected $fillable = [
+protected $fillable = [
+    'violation_type_id',
     'violation_type',
     'violation_category_id',
     'resolution_number',
     'violation_description',
+    'date_published',
     'severity_level',
-    ];
+];
+
+protected $casts = [
+    'date_published' => 'datetime',
+];
 
 public function violationCategory(): BelongsTo
 {
@@ -35,7 +41,7 @@ public function violationCategory(): BelongsTo
     {
         return $this->hasMany(
             Violation::class,
-            'violation_type',
+            'violation_type_id',
             'violation_type_id'
         );
     }

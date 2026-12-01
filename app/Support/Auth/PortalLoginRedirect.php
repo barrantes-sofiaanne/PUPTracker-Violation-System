@@ -10,17 +10,16 @@ use Illuminate\Contracts\Auth\Authenticatable;
  *
  * WHY THIS EXISTS
  * ---------------
- * Security Personnel and OSS Staff share ONE login page (`security.login`), but
- * they are different account types on different guards:
+ * Security Personnel and OSS Staff share authentication logic, but have
+ * distinct login URLs and remain different account types on different guards:
  *
  *   Security Personnel -> `security` guard -> Security module
  *   OSS Staff          -> `admin`    guard -> OSS Staff module
  *
  * The shared page authenticates both, and after a cancelled/failed MFA the user
- * must be returned to the page they actually came from. Deriving that from the
- * account (rather than assuming "admin guard => admin login page") keeps an OSS
- * Staff member inside the shared portal instead of dropping them on the
- * Administrator login they never used.
+ * must be returned to the correct portal. Deriving that from the account
+ * (rather than assuming "admin guard => admin login page") keeps OSS Staff
+ * members on their dedicated OSS login URL.
  *
  * Regular Administrators and IT Administrators keep `admin.login`: they do NOT
  * use the shared Security/OSS Staff portal.
@@ -30,8 +29,16 @@ final class PortalLoginRedirect
     /** The shared Security + OSS Staff login route name. */
     public const SHARED_PORTAL = 'security.login';
 
+    /** Dedicated OSS Staff sign-in URL (same authentication implementation). */
+    public const OSS_STAFF_PORTAL = 'oss.login';
+
     /** The Administrator login route name (regular Admin / IT Administrator). */
     public const ADMIN_PORTAL = 'admin.login';
+
+    /**
+     * Legacy query parameters retained for callers that still reference them.
+     */
+    public const OSS_PORTAL_PARAMETERS = ['portal' => 'oss'];
 
     /**
      * The login route for an arbitrary admin-guard account.
@@ -43,7 +50,7 @@ final class PortalLoginRedirect
     public static function forAdmin(?Admin $admin): string
     {
         return $admin instanceof Admin && $admin->isOssStaff()
-            ? self::SHARED_PORTAL
+            ? self::OSS_STAFF_PORTAL
             : self::ADMIN_PORTAL;
     }
 
@@ -60,5 +67,25 @@ final class PortalLoginRedirect
         }
 
         return $guard === 'security' ? self::SHARED_PORTAL : 'student.login';
+    }
+
+    /**
+     * Query parameters that belong WITH the route from {@see self::forAdmin()}.
+     *
+     * The dedicated OSS Staff URL does not require query parameters.
+     */
+    public static function parametersForAdmin(?Admin $admin): array
+    {
+        return [];
+    }
+
+    /**
+     * Query parameters for a guard + account pair (see {@see self::forGuard()}).
+     */
+    public static function parametersForGuard(string $guard, ?Authenticatable $user = null): array
+    {
+        return $guard === 'admin'
+            ? self::parametersForAdmin($user instanceof Admin ? $user : null)
+            : [];
     }
 }

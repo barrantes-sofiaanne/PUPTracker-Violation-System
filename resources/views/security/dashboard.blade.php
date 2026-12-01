@@ -151,6 +151,77 @@
             font-size: 1rem;
         }
     }
+
+    /* =========================================================
+       VIOLATION DETAILS MODAL
+       ========================================================= */
+
+.violation-detail-modal-header {
+    background: linear-gradient(135deg, #7a0f1e 0%, #4a0209 100%);
+    color: #fff;
+
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.violation-detail-modal-header .modal-title,
+.violation-detail-modal-header .modal-title i {
+    color: #fff !important;
+}
+
+.violation-detail-modal-header .modal-title {
+    margin: 0;
+    min-width: 0;
+}
+
+.violation-detail-modal-close {
+    margin-left: auto !important;
+    margin-right: 0 !important;
+
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+
+    opacity: 1 !important;
+}
+
+/* Keep the modal comfortable on smaller screens */
+@media (max-width: 767.98px) {
+    #violationDetailModal .modal-dialog {
+        margin: 0.75rem;
+        max-width: none;
+    }
+
+    #violationDetailModal .modal-content {
+        border-radius: 0.9rem;
+        overflow: hidden;
+    }
+
+    #violationDetailModal .modal-header {
+        padding: 0.85rem 1rem;
+    }
+
+    #violationDetailModal .modal-title {
+        font-size: 1rem;
+    }
+
+    #violationDetailModal .modal-body {
+        padding: 1rem;
+    }
+
+    #violationDetailModal .modal-footer {
+        padding: 0.75rem 1rem;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+    }
+
+    #violationDetailModal .modal-footer > a,
+    #violationDetailModal .modal-footer > button {
+        flex: 1 1 auto;
+    }
+}
 </style>
 @endpush
 
@@ -165,7 +236,7 @@
         <div class="dashboard-hero-grid">
             <div>
                 <h1 class="fw-bold dashboard-hero-title">Security Officer Dashboard</h1>
-                <p class="dashboard-hero-subtitle">Monitor student violations and manage campus security.</p>
+                <p class="dashboard-hero-subtitle">View and manage student violations, monitor reports, and track campus security activities.</p>
             </div>
 
             <div class="dashboard-time-wrap">
@@ -219,7 +290,7 @@
     <div class="search-bar-container">
         <div class="card portal-card">
             <div class="card-body">
-                <form method="GET" action="" class="row g-2">
+                <form method="GET" action="{{ route('security.dashboard') }}" class="row g-2">
                     <div class="col-md-8">
                         <div class="input-group">
                             <span class="input-group-text bg-light border-0">
@@ -243,58 +314,74 @@
         </div>
     </div>
 
-    {{-- Main Content Row --}}
-    <div class="row g-3 mb-4">
-        
-        {{-- Recent Violations --}}
-        <div class="col-lg-8">
-            <div class="card portal-card">
-                <div class="card-header card-header-custom">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <h5 class="fw-bold mb-0">Recent Violations (Last 7 Days)</h5>
-                        <span class="portal-badge muted">{{ $recentViolations->count() }} records</span>
-                    </div>
+{{-- Main Content Row --}}
+<div class="row g-3 mb-4">
+
+    {{-- Recent Violations: Left Side --}}
+    <div class="col-lg-8">
+        <div class="card portal-card">
+            <div class="card-header card-header-custom">
+                <div class="d-flex justify-content-between align-items-center">
+                    <h5 class="fw-bold mb-0">
+                        Recent Violations (Last 7 Days)
+                    </h5>
+                    <span class="portal-badge muted">
+                        {{ $recentViolations->count() }} records
+                    </span>
                 </div>
-                <div class="card-body p-0">
-                    <div class="table-responsive">
-                        <table class="table mb-0 portal-table">
-                            <thead>
-                                <tr>
-                                    <th>Student</th>
-                                    <th>Violation Type</th>
-                                    <th>Severity</th>
-                                    <th>Date & Time</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @forelse($recentViolations as $violation)
+            </div>
+
+            <div class="card-body p-0">
+                <div class="table-responsive pt-responsive-table">
+                    <table class="table mb-0 portal-table">
+                        <thead>
+                            <tr>
+                                <th>Student</th>
+                                <th>Violation Type</th>
+                                <th>Offense Level</th>
+                                <th>Date &amp; Time</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+
+                        <tbody>
+                            @forelse($recentViolations as $violation)
                                 <tr class="violation-item">
-                                    <td>
-                                        <strong>{{ $violation->student_number }}</strong>
+                                    <td data-label="Student">
+                                        <strong>
+                                            {{ $violation->student_number }}
+                                        </strong>
+
                                         @if($violation->student)
-                                        <br><small class="text-muted">
-                                            {{ $violation->student->last_name }}, {{ $violation->student->first_name }}
-                                        </small>
+                                            <br>
+                                            <small class="text-muted">
+                                                {{ $violation->student->last_name }},
+                                                {{ $violation->student->first_name }}
+                                            </small>
                                         @endif
                                     </td>
-                                    <td>
+
+                                    <td data-label="Violation Type">
                                         <span class="portal-badge muted">
                                             {{ $violation->violation_type_display }}
                                         </span>
                                     </td>
-                                    <td>
+
+                                    <td data-label="Offense Level">
                                         <span class="portal-badge danger">
-                                            {{ $violation->offense_level }}
+                                            {{ $violation->offense_level ?: '—' }}
                                         </span>
                                     </td>
-                                    <td>
+
+                                    <td data-label="Date &amp; Time">
                                         <small class="text-muted">
                                             {{ \Carbon\Carbon::parse($violation->violation_date)->format('M d, Y H:i') }}
                                         </small>
                                     </td>
-                                    <td>
+
+                                    <td class="pt-cell-actions" data-label="Action">
                                         <button
+                                            type="button"
                                             class="btn btn-sm portal-btn-outline"
                                             data-bs-toggle="modal"
                                             data-bs-target="#violationDetailModal"
@@ -306,25 +393,29 @@
                                             data-offense="{{ $violation->offense_level ?: 'N/A' }}"
                                             data-violation-date="{{ $violation->violation_date ? \Carbon\Carbon::parse($violation->violation_date)->setTimezone('Asia/Manila')->format('M d, Y, H:i') : 'N/A' }}"
                                             data-description="{{ $violation->description ?: 'No description provided.' }}"
-                                            data-student-url="{{ route('security.violations.show', $violation->student_number) }}">
+                                            data-student-url="{{ $violation->user_id ? route('security.violations.show', $violation->user_id) : '' }}">
                                             View
                                         </button>
                                     </td>
                                 </tr>
-                                @empty
+                            @empty
                                 <tr>
                                     <td colspan="5" class="text-center py-5">
                                         <i class="bi bi-inbox display-4 text-muted"></i>
-                                        <p class="text-muted mt-3">No recent violations in the last 7 days</p>
+                                        <p class="text-muted mt-3">
+                                            {{ $search
+                                                ? 'No recent violations found for this student in your records.'
+                                                : 'No recent violations in the last 7 days.' }}
+                                        </p>
                                     </td>
                                 </tr>
-                                @endforelse
-                            </tbody>
-                        </table>
-                    </div>
+                            @endforelse
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </div>
+    </div>
 
         {{-- Sidebar Widgets --}}
         <div class="col-lg-4">
@@ -353,7 +444,7 @@
             {{-- Violations by Category --}}
             <div class="card shadow-sm border-0">
                 <div class="card-header card-header-custom">
-                    <h5 class="fw-bold mb-0">Categories (This Week)</h5>
+                    <h5 class="fw-bold mb-0">Categories</h5>
                 </div>
                 <div class="card-body">
                     @forelse($violationsByCategory as $category)
@@ -371,7 +462,7 @@
                                  aria-valuemin="0"
                                  aria-valuemax="100"
                                  aria-valuenow="0"
-                                 data-progress-width="{{ $recentViolations->count() > 0 ? round(($category->count / $recentViolations->count()) * 100, 1) : 0 }}">
+                                 data-progress-width="{{ $totalViolations > 0 ? round(($category->count / $totalViolations) * 100, 1) : 0 }}">
                             </div>
                         </div>
                     </div>
@@ -391,12 +482,19 @@
 <div class="modal fade" id="violationDetailModal" tabindex="-1" aria-labelledby="violationDetailModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered">
         <div class="modal-content border-0 shadow-lg">
-            <div class="modal-header" style="background: linear-gradient(135deg, #7a0f1e 0%, #4a0209 100%); color: #fff;">
-                <h5 class="modal-title fw-bold" id="violationDetailModalLabel">
-                    <i class="bi bi-file-earmark-text me-2"></i>Violation Details
-                </h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
+<div class="modal-header violation-detail-modal-header">
+    <h5 class="modal-title fw-bold" id="violationDetailModalLabel">
+        <i class="bi bi-file-earmark-text me-2"></i>
+        <span>Violation Details</span>
+    </h5>
+
+    <button
+        type="button"
+        class="btn-close btn-close-white violation-detail-modal-close"
+        data-bs-dismiss="modal"
+        aria-label="Close">
+    </button>
+</div>
             <div class="modal-body">
                 <div class="row g-3">
                     <div class="col-md-6">
@@ -439,9 +537,9 @@
     </div>
 </div>
 
-{{-- Violation and Sanction Guide — the SAME shared partial the Student
-     Dashboard renders, so both modules show identical violation/sanction
-     information from the same data source. --}}
+{{-- Violation and Sanction Guide — the SAME shared partial the Student and
+     OSS Staff dashboards render, placed BELOW both columns so the 8/4 grid
+     above keeps its intended two-column layout on desktop. --}}
 @include('partials.violation-sanction-guide', [
     'guideId' => 'securityGuide',
     'guideTitle' => 'Violation and Sanction Guide',
@@ -537,9 +635,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
             const studentLink = document.getElementById('detailStudentLink');
             if (studentLink) {
-                const studentNumber = encodeURIComponent(attrStudentNumber || violation?.student_number || '');
-                studentLink.href = attrStudentUrl || `/security/violations/student/${studentNumber}`;
-                studentLink.classList.toggle('disabled', !(attrStudentNumber || violation?.student_number));
+                // The record page is addressed by the INTERNAL account id; the
+                // student number is optional display data, never a route key.
+                const studentId = violation?.user_id ? String(violation.user_id) : '';
+                studentLink.href = attrStudentUrl
+                    || (studentId !== '' ? `/security/violations/student/${encodeURIComponent(studentId)}` : '');
+                studentLink.classList.toggle('disabled', !(attrStudentUrl || studentId !== ''));
             }
         });
     }

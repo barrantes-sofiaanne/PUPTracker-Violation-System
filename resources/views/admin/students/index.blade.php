@@ -2,8 +2,10 @@
 
 @php
     $isItAdministrator = auth('admin')->check() && auth('admin')->user()->isItAdministrator();
+    $ossStaffRoleId = $adminRoles->firstWhere('roles_name', 'OSS Staff')?->roles_id ?? null;
 @endphp
 
+@section('title', 'User Management')
 @section('content')
 <div class="container-fluid">
     {{-- Standardized header (Security-style hero). The PHT clock is opt-in and
@@ -35,7 +37,7 @@
                 <li class="nav-item" role="presentation">
                     <button class="nav-link {{ request('tab') === 'security' ? 'active' : '' }}" id="security-tab" data-bs-toggle="tab" data-bs-target="#security-pane" type="button" role="tab">
                         <i class="bi bi-person-workspace me-1"></i>
-                        Security
+                        Security &amp; OSS Staff
                     </button>
                 </li>
                 @endif
@@ -45,6 +47,30 @@
         <div class="card-body">
             <div class="tab-content user-management-content">
                 <div class="tab-pane fade {{ request('tab', 'students') === 'students' ? 'show active' : '' }}" id="students-pane" role="tabpanel">
+
+                    @if(session('success'))
+                        <div class="alert alert-success alert-dismissible fade show admin-alert mb-3" role="alert">
+                            <i class="bi bi-check-circle-fill me-2"></i>
+                            {{ session('success') }}
+                            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                        </div>
+                    @endif
+
+                    @if(session('error'))
+                        <div class="alert alert-danger alert-dismissible fade show admin-alert mb-3" role="alert">
+                            <i class="bi bi-exclamation-triangle-fill me-2"></i>
+                            {{ session('error') }}
+                            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                        </div>
+                    @endif
+
+                    @if(session('info'))
+                        <div class="alert alert-info alert-dismissible fade show admin-alert mb-3" role="alert">
+                            <i class="bi bi-info-circle-fill me-2"></i>
+                            {{ session('info') }}
+                            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                        </div>
+                    @endif
                     @php
                         $studentFiltersActive = request()->filled('filter_program_id')
                             || request()->filled('filter_year_id')
@@ -84,22 +110,19 @@
                                     <i class="bi bi-funnel me-1"></i>
                                     Filter
                                 </button>
+                                <button
+                                    type="button"
+                                    class="admin-btn admin-btn-primary"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#createStudentModal">
+                                    <i class="bi bi-person-plus-fill me-1"></i>
+                                    Add Student
+                                </button>
                                 <button type="button" class="admin-btn admin-btn-neutral" data-bs-toggle="modal" data-bs-target="#importAccountsModal" data-import-account-type="student">
                                     <i class="bi bi-box-arrow-in-down-right me-1"></i>
                                     Import
                                 </button>
-                                <a href="{{ route('admin.user-management-history') }}" class="admin-btn admin-btn-neutral">
-                                    <i class="bi bi-arrow-counterclockwise me-1"></i>
-                                    History
-                                </a>
-                                <a href="{{ route('admin.students', ['tab' => 'students']) }}" class="admin-btn admin-btn-neutral">
-                                    <i class="bi bi-arrow-repeat me-1"></i>
-                                    Refresh
-                                </a>
-                                <button type="button" class="admin-btn admin-btn-danger" data-bs-toggle="modal" data-bs-target="#createStudentModal">
-                                    <i class="bi bi-plus-lg me-1"></i>
-                                    Add Student
-                                </button>
+
                             </div>
                         </div>
 
@@ -108,7 +131,7 @@
                                 <div class="row g-2">
                                     <div class="col-md-4">
                                         <label class="admin-filter-label">Program</label>
-                                        <select name="filter_program_id" class="form-select">
+                                        <select name="filter_program_id" class="form-select" data-ladderized-programs='@json($ladderizedProgramIds ?? [])'>
                                             <option value="">All Programs</option>
                                             @foreach($programs as $program)
                                                 <option value="{{ $program->program_id }}" {{ (string) request('filter_program_id') === (string) $program->program_id ? 'selected' : '' }}>
@@ -161,7 +184,7 @@
                                             @endforeach
                                         </select>
                                     </div>
-                                    <div class="col-md-2 {{ in_array(strtoupper(optional($programs->firstWhere('program_id', request('filter_program_id')))->program_name ?? ''), ['BSIT','BSOA'], true) ? '' : 'd-none' }}" id="filterLadderizedWrap">
+                                    <div class="col-md-2 {{ in_array((int) request('filter_program_id'), $ladderizedProgramIds ?? [], true) ? '' : 'd-none' }}" id="filterLadderizedWrap">
                                         <label class="admin-filter-label">Ladderized</label>
                                         <select name="filter_ladderized" class="form-select">
                                             <option value="">All</option>
@@ -189,7 +212,7 @@
                                     <th>Student Number</th>
                                     <th>Last Name</th>
                                     <th>First Name</th>
-                                    <th>Middle Name</th>
+                                    <th>Middle Initials</th>
                                     <th>Email</th>
                                     <th>Program</th>
                                     <th>Year</th>
@@ -232,32 +255,41 @@
                                             @endif
                                         </td>
                                         <td class="text-end user-action-cell">
-                                            <div class="user-action-group">
-                                                <button
-                                                    class="admin-btn admin-btn-view admin-btn-sm user-action-btn editStudentBtn"
-                                                    data-id="{{ $student->student_number }}"
-                                                    data-first="{{ $student->first_name }}"
-                                                    data-middle="{{ $student->middle_name }}"
-                                                    data-last="{{ $student->last_name }}"
-                                                    data-suffix="{{ $student->name_suffix }}"
-                                                    data-email="{{ $student->email }}"
-                                                    data-program="{{ $student->program_id }}"
-                                                    data-year="{{ $student->year_id }}"
-                                                    data-section="{{ $student->section_id }}"
-                                                    data-gender="{{ $student->gender_id }}"
-                                                    data-status="{{ $student->status_id }}"
-                                                    data-ladderized="{{ $student->studentInfo?->ladderized ?? 0 }}">
-                                                    <i class="bi bi-pencil-square me-1"></i>
-                                                    Edit
-                                                </button>
-                                                <button
-                                                    class="admin-btn admin-btn-danger admin-btn-sm user-action-btn deleteStudentBtn"
-                                                    data-id="{{ $student->student_number }}"
-                                                    data-name="{{ $student->first_name }} {{ $student->last_name }}">
-                                                    <i class="bi bi-trash me-1"></i>
-                                                    Delete
-                                                </button>
-                                            </div>
+<div class="user-action-group">
+
+
+
+    <button
+        class="admin-btn admin-btn-view admin-btn-sm user-action-btn editStudentBtn"
+        data-id="{{ $student->user_id }}"
+        data-number="{{ $student->student_number }}"
+        data-first="{{ $student->first_name }}"
+        data-middle="{{ $student->middle_name }}"
+        data-last="{{ $student->last_name }}"
+        data-suffix="{{ $student->name_suffix }}"
+        data-email="{{ $student->email }}"
+        data-program="{{ $student->program_id }}"
+        data-year="{{ $student->studentInfo?->year_id }}"
+        data-section="{{ $student->section_id }}"
+        data-gender="{{ $student->gender_id }}"
+        data-status="{{ $student->status_id }}"
+        data-ladderized="{{ $student->studentInfo?->ladderized ?? 0 }}"
+    >
+        <i class="bi bi-pencil-square me-1"></i>
+        Edit
+    </button>
+
+<button
+    type="button"
+    class="admin-btn admin-btn-danger admin-btn-sm user-action-btn deleteStudentBtn"
+    data-user-id="{{ $student->user_id }}"
+    data-name="{{ trim($student->first_name . ' ' . $student->last_name) }}"
+>
+    <i class="bi bi-trash me-1"></i>
+    Delete
+</button>
+
+</div>
                                         </td>
                                     </tr>
                                 @empty
@@ -313,7 +345,6 @@
                                 <tr>
                                     <th>Name</th>
                                     <th>Email</th>
-                                    <th>Position</th>
                                     <th>Role</th>
                                     <th>Status</th>
                                     <th>Action</th>
@@ -322,9 +353,8 @@
                             <tbody>
                                 @forelse($admins as $admin)
                                     <tr>
-                                        <td>{{ trim(($admin->adminInfo->firstname ?? '') . ' ' . ($admin->adminInfo->lastname ?? '')) ?: '—' }}</td>
+                                        <td>{{ trim(($admin->adminInfo->firstname ?? '') . ' ' . ($admin->adminInfo->lastname ?? '') . ' ' . ($admin->adminInfo->name_suffix ?? '')) ?: '—' }}</td>
                                         <td>{{ $admin->email }}</td>
-                                        <td>{{ $admin->adminInfo->Position ?? 'Admin' }}</td>
                                         <td>{{ $adminRoles->firstWhere('roles_id', $admin->adminInfo->role_id ?? 1)->roles_name ?? 'Admin' }}</td>
                                         <td>
                                             @php
@@ -345,7 +375,7 @@
                                                     data-firstname="{{ $admin->adminInfo->firstname ?? '' }}"
                                                     data-middlename="{{ $admin->adminInfo->middlename ?? '' }}"
                                                     data-lastname="{{ $admin->adminInfo->lastname ?? '' }}"
-                                                    data-position="{{ $admin->adminInfo->Position ?? 'Admin' }}"
+                                                    data-suffix="{{ $admin->adminInfo->name_suffix ?? '' }}"
                                                     data-status="{{ $admin->adminInfo->status_id ?? 1 }}"
                                                     data-role="{{ $admin->adminInfo->role_id ?? 1 }}">
                                                     <i class="bi bi-pencil-square me-1"></i>Edit
@@ -358,7 +388,7 @@
                                     </tr>
                                 @empty
                                     <x-admin.empty-state
-                                        :colspan="6"
+                                        :colspan="5"
                                         icon="bi-person-badge"
                                         title="No admin accounts found"
                                         message="No admin accounts match your search."
@@ -383,7 +413,7 @@
                                     <span class="input-group-text bg-white">
                                         <i class="bi bi-search"></i>
                                     </span>
-                                    <input type="text" name="security_search" class="form-control" placeholder="Search security by name or email..." value="{{ request('security_search') }}">
+                                    <input type="text" name="security_search" class="form-control" placeholder="Search security or OSS Staff by name or email..." value="{{ request('security_search') }}">
                                 </div>
                                 <button type="submit" class="admin-btn admin-btn-primary">Search</button>
                             </div>
@@ -396,10 +426,14 @@
                                     <i class="bi bi-arrow-repeat me-1"></i>
                                     Refresh
                                 </a>
-                                <button type="button" class="admin-btn admin-btn-danger" data-bs-toggle="modal" data-bs-target="#createSecurityModal">
-                                    <i class="bi bi-plus-lg me-1"></i>
-                                    Add Security
-                                </button>
+<button
+    type="button"
+    class="admin-btn admin-btn-danger"
+    data-bs-toggle="modal"
+    data-bs-target="#createSecurityModal">
+    <i class="bi bi-person-plus-fill me-1"></i>
+    Add Security/OSS Staff
+</button>
                             </div>
                         </div>
                     </form>
@@ -427,7 +461,8 @@
                                         $securityLastName = $security->securityInfo->lastname
                                             ?? $security->securityProfile->lastname
                                             ?? '';
-                                        $securityFullName = trim($securityFirstName . ' ' . $securityMiddleName . ' ' . $securityLastName);
+                                        $securitySuffix = $security->securityInfo->name_suffix ?? '';
+                                        $securityFullName = trim($securityFirstName . ' ' . $securityMiddleName . ' ' . $securityLastName . ' ' . $securitySuffix);
                                     @endphp
                                     <tr>
                                         <td>{{ $securityFullName ?: '—' }}</td>
@@ -443,6 +478,7 @@
                                                     data-firstname="{{ $securityFirstName }}"
                                                     data-middlename="{{ $securityMiddleName }}"
                                                     data-lastname="{{ $securityLastName }}"
+                                                    data-suffix="{{ $securitySuffix }}"
                                                     data-position="{{ optional($security->securityProfile)->position ?? '' }}">
                                                     <i class="bi bi-pencil-square me-1"></i>Edit
                                                 </button>
@@ -453,13 +489,58 @@
                                         </td>
                                     </tr>
                                 @empty
-                                    <x-admin.empty-state
-                                        :colspan="5"
-                                        icon="bi-person-workspace"
-                                        title="No security accounts found"
-                                        message="No security accounts match your search."
-                                        :clearUrl="route('admin.students', ['tab' => 'security'])" />
+                                    @if($ossStaff->isEmpty())
+                                        <x-admin.empty-state
+                                            :colspan="5"
+                                            icon="bi-person-workspace"
+                                            title="No security or OSS Staff accounts found"
+                                            message="No accounts match your search."
+                                            :clearUrl="route('admin.students', ['tab' => 'security'])" />
+                                    @endif
                                 @endforelse
+
+                                @foreach($ossStaff as $ossUser)
+                                    @php
+                                        $ossFirstName = $ossUser->adminInfo->firstname ?? '';
+                                        $ossMiddleName = $ossUser->adminInfo->middlename ?? '';
+                                        $ossLastName = $ossUser->adminInfo->lastname ?? '';
+                                        $ossSuffix = $ossUser->adminInfo->name_suffix ?? '';
+                                        $ossFullName = trim($ossFirstName . ' ' . $ossMiddleName . ' ' . $ossLastName . ' ' . $ossSuffix);
+                                        $ossStatus = strtolower(trim((string) optional($statuses->firstWhere('status_id', $ossUser->adminInfo->status_id ?? 1))->status_name));
+                                        $ossRoleId = $ossUser->adminInfo->role_id ?? $ossStaffRoleId;
+                                    @endphp
+                                    <tr>
+                                        <td>{{ $ossFullName ?: '—' }}</td>
+                                        <td>{{ $ossUser->email }}</td>
+                                        <td>OSS Staff</td>
+                                        <td>
+                                            @if($ossStatus === 'active')
+                                                <x-admin.badge status="active" label="Active" />
+                                            @else
+                                                <x-admin.badge status="inactive" label="Inactive" />
+                                            @endif
+                                        </td>
+                                        <td class="text-end user-action-cell">
+                                            <div class="user-action-group">
+                                                <button
+                                                    class="admin-btn admin-btn-view admin-btn-sm user-action-btn editAdminBtn"
+                                                    data-id="{{ $ossUser->id }}"
+                                                    data-email="{{ $ossUser->email }}"
+                                                    data-firstname="{{ $ossFirstName }}"
+                                                    data-middlename="{{ $ossMiddleName }}"
+                                                    data-lastname="{{ $ossLastName }}"
+                                                    data-suffix="{{ $ossSuffix }}"
+                                                    data-status="{{ $ossUser->adminInfo->status_id ?? 1 }}"
+                                                    data-role="{{ $ossRoleId }}">
+                                                    <i class="bi bi-pencil-square me-1"></i>Edit
+                                                </button>
+                                                <button class="admin-btn admin-btn-danger admin-btn-sm user-action-btn deleteAdminBtn" data-id="{{ $ossUser->id }}" data-name="{{ $ossUser->email }}">
+                                                    <i class="bi bi-trash me-1"></i>Delete
+                                                </button>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                @endforeach
                             </tbody>
                         </table>
                     </div>
@@ -479,7 +560,10 @@
             @csrf
             <div class="modal-header admin-modal-header"><h5 class="modal-title admin-modal-title" id="createStudentModalLabel">Create Student Account</h5><button type="button" class="btn-close admin-modal-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
             <div class="modal-body admin-modal-body"><div class="row g-3">
-                <div class="col-md-6"><label class="form-label">Student Number <span class="required-asterisk">*</span></label><input name="student_number" class="form-control" required value="{{ old('student_number') }}"></div>
+                <div class="col-md-6">
+                    <label class="form-label">Student Number <span class="text-muted small fw-normal">(optional)</span></label>
+                    <input name="student_number" class="form-control" maxlength="15" placeholder="Leave blank if not yet assigned" value="{{ old('student_number') }}">
+                </div>
                 <div class="col-md-6"><label class="form-label">Gender <span class="required-asterisk">*</span></label><select name="gender_id" class="form-select" required>@foreach($genders as $gender)<option value="{{ $gender->gender_id }}">{{ $gender->gender_name }}</option>@endforeach</select></div>
 
                 {{-- Identity fields.
@@ -488,11 +572,21 @@
                      Only EMAIL is exclusively IDP-provided, so it is not an input
                      here at all. --}}
                 <div class="col-md-6"><label class="form-label">First Name <span class="required-asterisk">*</span></label><input name="first_name" class="form-control" required value="{{ old('first_name') }}"></div>
-                <div class="col-md-6"><label class="form-label">Middle Name</label><input name="middle_name" class="form-control" value="{{ old('middle_name') }}"></div>
+                <div class="col-md-6"><label class="form-label">Middle Initials</label><input name="middle_name" class="form-control" value="{{ old('middle_name') }}"></div>
                 <div class="col-md-6"><label class="form-label">Last Name <span class="required-asterisk">*</span></label><input name="last_name" class="form-control" required value="{{ old('last_name') }}"></div>
                 <div class="col-md-6"><label class="form-label">Name Suffix</label><input name="name_suffix" class="form-control" placeholder="e.g. Jr., III" value="{{ old('name_suffix') }}"></div>
 
-                <div class="col-md-6"><label class="form-label">Program <span class="required-asterisk">*</span></label><select name="program_id" class="form-select" required onchange="toggleLadderizedField(this)">@foreach($programs as $program)<option value="{{ $program->program_id }}">{{ $program->program_name }}</option>@endforeach</select></div>
+                <div class="col-md-6">
+                    <label class="form-label">Program <span class="required-asterisk">*</span></label>
+                    <select
+                        name="program_id"
+                        class="form-select"
+                        required
+                        data-ladderized-programs='@json($ladderizedProgramIds ?? [])'
+                        onchange="toggleLadderizedField(this)">
+                        @foreach($programs as $program)<option value="{{ $program->program_id }}">{{ $program->program_name }}</option>@endforeach
+                    </select>
+                </div>
                 <div class="col-md-3"><label class="form-label">Year <span class="required-asterisk">*</span></label><select name="year_id" class="form-select" required>@foreach($years as $year)<option value="{{ $year->year_id }}">{{ $year->year }}</option>@endforeach</select></div>
                 <div class="col-md-3"><label class="form-label">Section <span class="required-asterisk">*</span></label><select name="section_id" class="form-select" required>@foreach($sections as $section)<option value="{{ $section->section_id }}">{{ $section->section_name }}</option>@endforeach</select></div>
                 <div class="col-md-6"><label class="form-label">Status <span class="required-asterisk">*</span></label><select name="status_id" class="form-select" required>@foreach($statuses as $status)<option value="{{ $status->status_id }}">{{ $status->status_name }}</option>@endforeach</select></div>
@@ -510,7 +604,7 @@
                 <div class="col-12">
                     <div class="alert alert-info small mb-0 py-2">
                         <i class="bi bi-info-circle me-1"></i>
-                        The student's <strong>email</strong> is provided by the PUP IDP and is stored when the student links their PUP IDP account. Authentication and passwords are also managed by the PUP Identity Provider (IDP) — no local password is required. The name and enrollment details above are stored on the student's PUPTracker record.
+                        The student's <strong>email</strong> is provided  by the PUP IDP and is stored when the student links their PUP IDP account.
                     </div>
                 </div>
             </div></div>
@@ -527,9 +621,19 @@
             <div class="modal-body admin-modal-body"><div class="row g-3">
                 <div class="col-12"><label class="form-label">Email</label><input name="email" type="email" class="form-control" required></div>
                 <div class="col-md-4"><label class="form-label">First Name</label><input name="firstname" class="form-control" required></div>
-                <div class="col-md-4"><label class="form-label">Middle Name</label><input name="middlename" class="form-control"></div>
-                <div class="col-md-4"><label class="form-label">Last Name</label><input name="lastname" class="form-control" required></div>
-                <div class="col-md-6"><label class="form-label">Role</label><select name="role_id" class="form-select" required>@foreach($adminRoles as $role)<option value="{{ $role->roles_id }}">{{ $role->roles_name }}</option>@endforeach</select></div>
+                <div class="col-md-4"><label class="form-label">Middle Initials</label><input name="middlename" class="form-control"></div>
+                <div class="col-md-4"><label class="form-label">Last Name <span class="required-asterisk">*</span></label><input name="lastname" class="form-control" required></div>
+                <div class="col-md-4"><label class="form-label">Suffix</label><input name="name_suffix" class="form-control" maxlength="20" placeholder="e.g. Jr., Sr., III"></div>
+                <div class="col-md-6">
+                    <label class="form-label">Role <span class="required-asterisk">*</span></label>
+                    <select name="role_id" id="create_admin_role_id" class="form-select" required>
+                        @foreach ($adminRoles->whereIn('roles_name', ['Admin', 'IT Administrator']) as $role)
+                            <option value="{{ $role->roles_id }}" {{ $role->roles_name === 'Admin' ? 'selected' : '' }}>
+                                {{ $role->roles_name }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
                 <div class="col-md-6"><label class="form-label">Status</label><select name="status_id" class="form-select" required>@foreach($statuses as $status)<option value="{{ $status->status_id }}">{{ $status->status_name }}</option>@endforeach</select></div>
             </div></div>
             <div class="modal-footer admin-modal-footer"><button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Cancel</button><button class="admin-btn admin-btn-primary">Create Admin</button></div>
@@ -537,36 +641,122 @@
     </div></div>
 </div>
 
-<div class="modal fade admin-modal" id="createSecurityModal" tabindex="-1" aria-labelledby="createSecurityModalLabel" aria-hidden="true" role="dialog" aria-modal="true">
-    <div class="modal-dialog"><div class="modal-content admin-modal-content">
-        <form method="POST" action="{{ route('admin.users.security.store') }}">
-            @csrf
-            <div class="modal-header admin-modal-header"><h5 class="modal-title admin-modal-title" id="createSecurityModalLabel">Create Security Account</h5><button type="button" class="btn-close admin-modal-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
-            <div class="modal-body admin-modal-body"><div class="row g-3">
-                <div class="col-12"><label class="form-label">Email</label><input name="email" type="email" class="form-control" required></div>
-                <div class="col-md-4"><label class="form-label">First Name</label><input name="firstname" class="form-control" required></div>
-                <div class="col-md-4"><label class="form-label">Middle Name</label><input name="middlename" class="form-control"></div>
-                <div class="col-md-4"><label class="form-label">Last Name</label><input name="lastname" class="form-control" required></div>
-                <div class="col-md-6"><label class="form-label">Position</label><input name="position" id="create_security_position" class="form-control" value="Security Personnel" readonly tabindex="-1"></div>
-            </div></div>
-            <div class="modal-footer admin-modal-footer"><button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Cancel</button><button class="admin-btn admin-btn-primary">Create Security</button></div>
-        </form>
-    </div></div>
+
+<div class="modal fade admin-modal" id="createSecurityModal"
+     tabindex="-1" aria-labelledby="createSecurityModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content admin-modal-content">
+<form id="createSecurityAccountForm"
+      method="POST"
+      action="{{ route('admin.users.security.store') }}"
+      data-security-url="{{ route('admin.users.security.store') }}"
+      data-admin-url="{{ route('admin.users.admins.store') }}">
+    @csrf
+                <input type="hidden" id="ossStaffRoleId" value="{{ $ossStaffRoleId }}">
+                <input type="hidden" id="securityFormRoleId" name="role_id" value="{{ $ossStaffRoleId }}" disabled>
+
+                <div class="modal-header admin-modal-header">
+                    <h5 class="modal-title admin-modal-title" id="createSecurityModalLabel">
+                        Create Security Account
+                    </h5>
+                    <button type="button" class="btn-close admin-modal-close"
+                            data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+
+                <div class="modal-body admin-modal-body">
+                    <div class="row g-3">
+
+                        <div class="col-12">
+                            <label for="securityAccountType" class="form-label">
+                                Account Type <span class="required-asterisk">*</span>
+                            </label>
+                            <select id="securityAccountType" class="form-select" required>
+                                <option value="security">Security Personnel</option>
+                                <option value="oss_staff">OSS Staff</option>
+                            </select>
+                        </div>
+
+                        <div class="col-12">
+                            <label class="form-label">Email <span class="required-asterisk">*</span></label>
+                            <input name="email" type="email" class="form-control" required>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label class="form-label">First Name <span class="required-asterisk">*</span></label>
+                            <input name="firstname" class="form-control" required>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label class="form-label">Middle Initials</label>
+                            <input name="middlename" class="form-control">
+                        </div>
+
+                        <div class="col-md-4">
+                            <label class="form-label">Last Name <span class="required-asterisk">*</span></label>
+                            <input name="lastname" class="form-control" required>
+                        </div>
+
+                        <div class="col-md-4">
+                            <label class="form-label">Suffix</label>
+                            <input name="name_suffix" class="form-control" maxlength="20" placeholder="e.g. Jr., Sr., III">
+                        </div>
+
+                        <div class="col-12" id="securityPositionGroup">
+                            <label class="form-label">Position</label>
+                            <input name="position" id="create_security_position"
+                                   class="form-control" value="Security Personnel" readonly>
+                        </div>
+
+                        <div class="col-12 d-none" id="ossStaffStatusGroup">
+                            <label class="form-label">Status <span class="required-asterisk">*</span></label>
+                            <select name="status_id" id="oss_staff_status_id" class="form-select" disabled>
+                                @foreach($statuses as $status)
+                                    <option value="{{ $status->status_id }}"
+                                        {{ strtolower($status->status_name) === 'active' ? 'selected' : '' }}>
+                                        {{ $status->status_name }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </div>
+
+                    </div>
+                </div>
+
+                <div class="modal-footer admin-modal-footer">
+                    <button type="button" class="admin-btn admin-btn-neutral"
+                            data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="admin-btn admin-btn-primary"
+                            id="createSecurityAccountSubmit">
+                        Create Security Account
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
 </div>
+
 
 <div class="modal fade admin-modal" id="editStudentModal" tabindex="-1" aria-labelledby="editStudentModalLabel" aria-hidden="true" role="dialog" aria-modal="true"><div class="modal-dialog modal-lg"><div class="modal-content admin-modal-content">
     <form id="editStudentForm" method="POST">@csrf @method('PUT')
         <div class="modal-header admin-modal-header"><h5 class="modal-title admin-modal-title" id="editStudentModalLabel">Edit Student</h5><button type="button" class="btn-close admin-modal-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
         <div class="modal-body admin-modal-body"><div class="row g-3">
-            <div class="col-md-6"><label class="form-label">Student Number</label><input id="student_number" class="form-control" readonly></div>
+            <div class="col-md-6"><label class="form-label">Student Number</label><input id="student_number" name="student_number" class="form-control" maxlength="15" placeholder="Optional"></div>
             <div class="col-md-4"><label class="form-label">First Name</label><input type="text" id="first_name" class="form-control" readonly></div>
-            <div class="col-md-4"><label class="form-label">Middle Name</label><input type="text" id="middle_name" class="form-control" readonly></div>
+            <div class="col-md-4"><label class="form-label">Middle Initials</label><input type="text" id="middle_name" class="form-control" readonly></div>
             <div class="col-md-4"><label class="form-label">Last Name</label><input type="text" id="last_name" class="form-control" readonly></div>
             <div class="col-md-4"><label class="form-label">Name Suffix</label><input type="text" id="name_suffix" class="form-control" placeholder="—" readonly></div>
             <div class="col-md-4"><label class="form-label">Email</label><input type="email" id="email" class="form-control" readonly></div>
-            <div class="col-md-4"><label class="form-label">Program</label><select name="program_id" id="program_id" class="form-select" onchange="toggleEditLadderizedField(this)">@foreach($programs as $program)<option value="{{ $program->program_id }}">{{ $program->program_name }}</option>@endforeach</select></div>
-            <div class="col-md-6"><label class="form-label">Year</label><select name="year_id" id="year_id" class="form-select">@foreach($years as $year)<option value="{{ $year->year_id }}">{{ $year->year }}</option>@endforeach</select></div>
-            <div class="col-md-6"><label class="form-label">Section</label><select name="section_id" id="section_id" class="form-select">@foreach($sections as $section)<option value="{{ $section->section_id }}">{{ $section->section_name }}</option>@endforeach</select></div>
+            <div class="col-md-4"><label class="form-label">Program</label><select name="program_id" id="program_id" class="form-select" data-ladderized-programs='@json($ladderizedProgramIds ?? [])' onchange="toggleEditLadderizedField(this)">@foreach($programs as $program)<option value="{{ $program->program_id }}">{{ $program->program_name }}</option>@endforeach</select></div>
+<div class="col-md-6">
+    <label for="year_id" class="form-label">Year</label>
+    <select name="year_id" id="year_id" class="form-select" required>
+        @foreach($years as $year)
+            <option value="{{ $year->year_id }}">
+                Year {{ $year->year }}
+            </option>
+        @endforeach
+    </select>
+</div>          <div class="col-md-6"><label class="form-label">Section</label><select name="section_id" id="section_id" class="form-select">@foreach($sections as $section)<option value="{{ $section->section_id }}">{{ $section->section_name }}</option>@endforeach</select></div>
             <div class="col-md-6"><label class="form-label">Gender</label><select name="gender_id" id="gender_id" class="form-select">@foreach($genders as $gender)<option value="{{ $gender->gender_id }}">{{ $gender->gender_name }}</option>@endforeach</select></div>
             <div class="col-md-6"><label class="form-label">Status</label><select name="status_id" id="status_id" class="form-select">@foreach($statuses as $status)<option value="{{ $status->status_id }}">{{ $status->status_name }}</option>@endforeach</select></div>
             <div class="col-12 d-none" id="editLadderizedWrap">
@@ -605,9 +795,17 @@
         <div class="modal-body"><div class="row g-3">
             <div class="col-12"><label class="form-label">Email</label><input name="email" id="admin_email" type="email" class="form-control" required></div>
             <div class="col-md-4"><label class="form-label">First Name</label><input name="firstname" id="admin_firstname" class="form-control" required></div>
-            <div class="col-md-4"><label class="form-label">Middle Name</label><input name="middlename" id="admin_middlename" class="form-control"></div>
+            <div class="col-md-4"><label class="form-label">Middle Initials</label><input name="middlename" id="admin_middlename" class="form-control"></div>
             <div class="col-md-4"><label class="form-label">Last Name</label><input name="lastname" id="admin_lastname" class="form-control" required></div>
-            <div class="col-md-6"><label class="form-label">Role</label><select name="role_id" id="admin_role_id" class="form-select">@foreach($adminRoles as $role)<option value="{{ $role->roles_id }}">{{ $role->roles_name }}</option>@endforeach</select></div>
+            <div class="col-md-4"><label class="form-label">Suffix</label><input name="name_suffix" id="admin_name_suffix" class="form-control" maxlength="20" placeholder="e.g. Jr., Sr., III"></div>
+            <div class="col-md-6">
+                <label for="admin_role_id" class="form-label">Role <span class="required-asterisk">*</span></label>
+                <select name="role_id" id="admin_role_id" class="form-select" required>
+                    @foreach ($adminRoles->whereIn('roles_name', ['Admin', 'IT Administrator', 'OSS Staff']) as $role)
+                        <option value="{{ $role->roles_id }}">{{ $role->roles_name }}</option>
+                    @endforeach
+                </select>
+            </div>
             <div class="col-md-6"><label class="form-label">Status</label><select name="status_id" id="admin_status_id" class="form-select">@foreach($statuses as $status)<option value="{{ $status->status_id }}">{{ $status->status_name }}</option>@endforeach</select></div>
         </div></div>
         <div class="modal-footer admin-modal-footer"><button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Cancel</button><button class="admin-btn admin-btn-primary">Update Admin</button></div>
@@ -628,8 +826,9 @@
         <div class="modal-body admin-modal-body"><div class="row g-3">
             <div class="col-12"><label class="form-label">Email</label><input name="email" id="security_email" type="email" class="form-control" required></div>
             <div class="col-md-4"><label class="form-label">First Name</label><input name="firstname" id="security_firstname" class="form-control" required></div>
-            <div class="col-md-4"><label class="form-label">Middle Name</label><input name="middlename" id="security_middlename" class="form-control"></div>
+            <div class="col-md-4"><label class="form-label">Middle Initials</label><input name="middlename" id="security_middlename" class="form-control"></div>
             <div class="col-md-4"><label class="form-label">Last Name</label><input name="lastname" id="security_lastname" class="form-control" required></div>
+            <div class="col-md-4"><label class="form-label">Suffix</label><input name="name_suffix" id="security_name_suffix" class="form-control" maxlength="20" placeholder="e.g. Jr., Sr., III"></div>
             <div class="col-md-6"><label class="form-label">Position</label><input name="position" id="security_position" class="form-control" value="Security Personnel" readonly tabindex="-1"></div>
         </div></div>
         <div class="modal-footer admin-modal-footer"><button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Cancel</button><button class="admin-btn admin-btn-primary">Update Security</button></div>
@@ -703,17 +902,18 @@
 </div></div></div>
 
 <script>
+    
 document.querySelectorAll('.editStudentBtn').forEach(function (button) {
     button.addEventListener('click', function () {
-        document.getElementById('student_number').value = this.dataset.id;
+        document.getElementById('student_number').value = this.dataset.number || '';
         document.getElementById('first_name').value = this.dataset.first;
         document.getElementById('middle_name').value = this.dataset.middle;
         document.getElementById('last_name').value = this.dataset.last;
         document.getElementById('name_suffix').value = this.dataset.suffix || '';
         document.getElementById('email').value = this.dataset.email;
-        document.getElementById('program_id').value = this.dataset.program;
-        document.getElementById('year_id').value = this.dataset.year;
-        document.getElementById('section_id').value = this.dataset.section;
+document.getElementById('program_id').value = this.dataset.program;
+document.getElementById('year_id').value = this.dataset.year;
+document.getElementById('section_id').value = this.dataset.section;
         document.getElementById('gender_id').value = this.dataset.gender;
         document.getElementById('status_id').value = this.dataset.status;
 
@@ -726,22 +926,58 @@ document.querySelectorAll('.editStudentBtn').forEach(function (button) {
             toggleEditLadderizedField(document.getElementById('program_id'));
         }
 
-        document.getElementById('editStudentForm').action = "{{ url('/admin/students') }}/" + this.dataset.id;
+        const updateUrlTemplate = "{{ route('admin.students.update', ['user_id' => '__USER_ID__']) }}";
+
+document.getElementById('editStudentForm').action =
+    updateUrlTemplate.replace('__USER_ID__', encodeURIComponent(this.dataset.id));
         new bootstrap.Modal(document.getElementById('editStudentModal')).show();
     });
 });
 
-// Show the Ladderized radio group only for BSOA / BSIT programs (create modal).
+// Ladderized program ids come from the SAME server-side rules that validate
+// the submission (App\Support\Student\LadderizedPrograms), so the UI can never
+// offer the option for a program the server would reject.
+function ladderizedProgramIds(selectEl) {
+    if (!selectEl) {
+        return [];
+    }
+
+    try {
+        const parsed = JSON.parse(selectEl.dataset.ladderizedPrograms || '[]');
+        return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch (error) {
+        return [];
+    }
+}
+
+// Show the Ladderized radio group only for programs that offer the track
+// (create modal).
 function toggleLadderizedField(selectEl) {
     const wrap = document.getElementById('createLadderizedWrap');
     if (!wrap || !selectEl) {
         return;
     }
-    const label = (selectEl.selectedOptions[0] || {}).textContent || '';
-    const isLadderizable = /BSOA|BSIT/i.test(label);
+
+    const wasHidden = wrap.classList.contains('d-none');
+    const isLadderizable = ladderizedProgramIds(selectEl).includes(String(selectEl.value));
+
     wrap.classList.toggle('d-none', !isLadderizable);
-    if (isLadderizable) {
-        document.getElementById('createLadderizedNo').checked = true;
+
+    const yes = document.getElementById('createLadderizedYes');
+    const no = document.getElementById('createLadderizedNo');
+
+    if (!isLadderizable) {
+        // A non-ladderized program always stores 0.
+        if (no) {
+            no.checked = true;
+        }
+        return;
+    }
+
+    // Only the FIRST reveal picks a default; a choice the administrator has
+    // already made is never overwritten.
+    if (wasHidden && yes && no && !yes.checked && !no.checked) {
+        no.checked = true;
     }
 }
 
@@ -751,12 +987,19 @@ function toggleEditLadderizedField(selectEl) {
     if (!wrap || !selectEl) {
         return;
     }
-    const label = (selectEl.selectedOptions[0] || {}).textContent || '';
-    const isLadderizable = /BSOA|BSIT/i.test(label);
+
+    const isLadderizable = ladderizedProgramIds(selectEl).includes(String(selectEl.value));
     wrap.classList.toggle('d-none', !isLadderizable);
+
+    if (!isLadderizable) {
+        const no = document.getElementById('editLadderizedNo');
+        if (no) {
+            no.checked = true;
+        }
+    }
 }
 
-// Show the Ladderized filter only when the selected program is BSIT/BSOA.
+// Show the Ladderized filter only when the selected program offers the track.
 (function initLadderizedFilterToggle() {
     const programSelect = document.querySelector('select[name="filter_program_id"]');
     const ladderizedWrap = document.getElementById('filterLadderizedWrap');
@@ -765,8 +1008,7 @@ function toggleEditLadderizedField(selectEl) {
     }
 
     function updateLadderizedFilterVisibility() {
-        const label = (programSelect.selectedOptions[0] || {}).textContent || '';
-        const isLadderizable = /BSOA|BSIT/i.test(label);
+        const isLadderizable = ladderizedProgramIds(programSelect).includes(String(programSelect.value));
         ladderizedWrap.classList.toggle('d-none', !isLadderizable);
         if (!isLadderizable) {
             const select = ladderizedWrap.querySelector('select[name="filter_ladderized"]');
@@ -778,11 +1020,37 @@ function toggleEditLadderizedField(selectEl) {
     updateLadderizedFilterVisibility();
 })();
 
+// Reflect the initially-selected program when the Create Student modal opens.
+(function initCreateLadderizedState() {
+    const createProgram = document.querySelector('#createStudentModal select[name="program_id"]');
+    if (createProgram) {
+        toggleLadderizedField(createProgram);
+    }
+})();
+
 document.querySelectorAll('.deleteStudentBtn').forEach(function (button) {
     button.addEventListener('click', function () {
-        document.getElementById('studentDeleteName').textContent = this.dataset.name;
-        document.getElementById('deleteStudentForm').action = "{{ url('/admin/students') }}/" + this.dataset.id;
-        new bootstrap.Modal(document.getElementById('deleteStudentModal')).show();
+
+        const userId = this.dataset.userId;
+
+        if (!userId || !/^\d+$/.test(userId)) {
+            console.error('Invalid student user_id:', userId);
+
+            alert('Unable to identify this student account. Please refresh the page and try again.');
+            return;
+        }
+
+        const deleteForm = document.getElementById('deleteStudentForm');
+
+        document.getElementById('studentDeleteName').textContent =
+            this.dataset.name || 'Selected Student';
+
+        deleteForm.action =
+            "{{ url('/admin/students') }}/" + encodeURIComponent(userId);
+
+        new bootstrap.Modal(
+            document.getElementById('deleteStudentModal')
+        ).show();
     });
 });
 
@@ -792,6 +1060,7 @@ document.querySelectorAll('.editAdminBtn').forEach(function (button) {
         document.getElementById('admin_firstname').value = this.dataset.firstname;
         document.getElementById('admin_middlename').value = this.dataset.middlename;
         document.getElementById('admin_lastname').value = this.dataset.lastname;
+        document.getElementById('admin_name_suffix').value = this.dataset.suffix || '';
         document.getElementById('admin_status_id').value = this.dataset.status;
         document.getElementById('admin_role_id').value = this.dataset.role;
         document.getElementById('editAdminForm').action = "{{ url('/admin/users/admins') }}/" + this.dataset.id;
@@ -813,6 +1082,7 @@ document.querySelectorAll('.editSecurityBtn').forEach(function (button) {
         document.getElementById('security_firstname').value = this.dataset.firstname;
         document.getElementById('security_middlename').value = this.dataset.middlename;
         document.getElementById('security_lastname').value = this.dataset.lastname;
+        document.getElementById('security_name_suffix').value = this.dataset.suffix || '';
         document.getElementById('security_position').value = this.dataset.position || '';
         document.getElementById('editSecurityForm').action = "{{ url('/admin/users/security') }}/" + this.dataset.id;
         new bootstrap.Modal(document.getElementById('editSecurityModal')).show();
@@ -845,7 +1115,7 @@ const importAccountsModal = document.getElementById('importAccountsModal');
 const importGuides = {
     student_create_activate: {
         columns: ['student_number', 'first_name', 'middle_name', 'last_name', 'name_suffix', 'program', 'year', 'section', 'gender', 'ladderized'],
-        help: 'Program, year, section, and gender can use names (e.g., BSIT, 1, 1A, Male). Ladderized accepts Yes/No or 1/0.',
+        help: 'Use the downloaded Excel template dropdowns for program, year, section, gender, and ladderized. Student number, section, and gender may be left blank temporarily. Do not enter an email; the verified email is supplied by the PUP IDP when the student links their account. Provide the student name so the IDP can match the imported record.',
     },
     student_deactivate_students: {
         columns: ['student_number'],
@@ -853,11 +1123,11 @@ const importGuides = {
     },
     admin_create_activate: {
         columns: ['email', 'firstname', 'middlename', 'lastname', 'position', 'role', 'status', 'password'],
-        help: 'Role and status values can use readable names (e.g., Admin, IT Administrator, Active).',
+        help: 'Use the downloaded Excel template dropdowns for role and status. Enter names, email, position, and password manually.',
     },
     security_create_activate: {
-        columns: ['email', 'firstname', 'middlename', 'lastname', 'position', 'contact_number', 'address', 'password'],
-        help: 'Firstname and lastname are required. Position, contact number, and address are optional but recommended for complete profiles.',
+        columns: ['email', 'firstname', 'middlename', 'lastname', 'position', 'password'],
+        help: 'Firstname and lastname are required. Position is optional and entered manually because it is not a fixed reference-list value.',
     },
 };
 
@@ -969,5 +1239,64 @@ if (importFileInput && importSelectedFileName) {
         }
     });
 }
+
+(function () {
+    const accountType = document.getElementById('securityAccountType');
+    const form = document.getElementById('createSecurityAccountForm');
+    const positionGroup = document.getElementById('securityPositionGroup');
+    const statusGroup = document.getElementById('ossStaffStatusGroup');
+    const statusSelect = document.getElementById('oss_staff_status_id');
+    const roleIdInput = document.getElementById('securityFormRoleId');
+    const ossStaffRoleId = document.getElementById('ossStaffRoleId');
+    const submitButton = document.getElementById('createSecurityAccountSubmit');
+    const modalTitle = document.getElementById('createSecurityModalLabel');
+
+    if (!accountType || !form) return;
+
+const securityUrl = form.dataset.securityUrl;
+const adminUrl = form.dataset.adminUrl;
+
+    function updateAccountType() {
+        const isOssStaff = accountType.value === 'oss_staff';
+
+        form.action = isOssStaff ? adminUrl : securityUrl;
+
+        positionGroup.classList.toggle('d-none', isOssStaff);
+        statusGroup.classList.toggle('d-none', !isOssStaff);
+
+        statusSelect.disabled = !isOssStaff;
+        statusSelect.required = isOssStaff;
+
+        if (roleIdInput) {
+            roleIdInput.disabled = !isOssStaff;
+            roleIdInput.value = ossStaffRoleId ? ossStaffRoleId.value : '';
+        }
+
+        if (isOssStaff && (!roleIdInput || !roleIdInput.value)) {
+            submitButton.disabled = true;
+            submitButton.title = 'OSS Staff role is not configured. Contact the system administrator.';
+        } else {
+            submitButton.disabled = false;
+            submitButton.removeAttribute('title');
+        }
+
+        if (modalTitle) {
+            modalTitle.textContent = isOssStaff
+                ? 'Create OSS Staff Account'
+                : 'Create Security Account';
+        }
+
+        submitButton.textContent = isOssStaff
+            ? 'Create OSS Staff'
+            : 'Create Security Account';
+    }
+
+    accountType.addEventListener('change', updateAccountType);
+
+    document.getElementById('createSecurityModal')
+        .addEventListener('show.bs.modal', updateAccountType);
+
+    updateAccountType();
+})();
 </script>
 @endsection

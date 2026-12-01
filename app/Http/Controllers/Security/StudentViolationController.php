@@ -209,24 +209,31 @@ class StudentViolationController extends Controller
      * record until the administrator has reviewed them; the officer tracks
      * those in "Submitted Violations".
      */
-    public function show(string $student_number)
+    public function show(int $user_id)
     {
-        $student = User::where('student_number', $student_number)
-            ->with(['violations' => function ($query) {
+        // The student is identified by the INTERNAL account id
+        // (users_tbl.user_id), exactly like Admin. `student_number` is optional
+        // display data: it can be NULL or empty, so it is never a route key or
+        // a lookup key.
+        $student = User::with(['violations' => function ($query) {
                 // Denied rows are included so an administrator REJECTION is
                 // reflected on the record rather than silently disappearing.
                 $this->applyRecorderScope($query, true);
 
-                // Only reviewed rows reflect on the record: Confirmed (approved)
-                // and Denied (rejected). Pending rows are still awaiting review.
-                $query->whereIn('status', [
-                    Violation::STATUS_CONFIRMED,
-                    Violation::STATUS_DENIED,
-                ]);
+// Show all current review states so the Security Officer can see the
+// same status as the Submitted Violations tab.
+//
+// Pending rows are visible for status tracking but remain excluded from
+// official/effective violation calculations by the Violation model.
+$query->whereIn('status', [
+    Violation::STATUS_PENDING,
+    Violation::STATUS_CONFIRMED,
+    Violation::STATUS_DENIED,
+]);
 
                 $query->latest('violation_date');
             }, 'violations.violationType.violationCategory'])
-            ->firstOrFail();
+            ->findOrFail($user_id);
 
         $violations = $student->violations;
 
@@ -237,7 +244,7 @@ class StudentViolationController extends Controller
             $highlightViolationId = 0;
         }
 
-        $violationStats = $this->getViolationStats($student_number);
+        $violationStats = $this->getViolationStats($student);
 
         return view('security.violations.show', compact('student', 'violations', 'violationStats', 'highlightViolationId'));
     }
@@ -253,9 +260,15 @@ class StudentViolationController extends Controller
             return response()->json([]);
         }
 
-        $students = User::where('student_number', 'like', "%{$query}%")
-            ->orWhere('first_name', 'like', "%{$query}%")
-            ->orWhere('last_name', 'like', "%{$query}%")
+        $students = User::where(function ($inner) use ($query) {
+                // Grouped so a search that matches nothing cannot fall through
+                // to "every student", and a student with no student number is
+                // still findable by name.
+                $term = "%{$query}%";
+                $inner->where('student_number', 'like', $term)
+                    ->orWhere('first_name', 'like', $term)
+                    ->orWhere('last_name', 'like', $term);
+            })
             ->with([
                 'violations',
                 'studentInfo.program',
@@ -267,14 +280,24 @@ class StudentViolationController extends Controller
             ->limit(10)
             ->get();
 
-        return response()->json($students->map(function ($student) {
+        return response()->json($students->map(function (User $student) {
             return [
-                'id' => $student->student_number,
+                // Internal account id — the identifier the wizard submits and
+                // the server resolves. A student number may be NULL.
+                'id' => $student->user_id,
+                'user_id' => $student->user_id,
                 'student_number' => $student->student_number,
                 'first_name' => $student->first_name,
                 'middle_name' => $student->middle_name,
                 'last_name' => $student->last_name,
-                'text' => "{$student->student_number} - {$student->last_name}, {$student->first_name}",
+                'name_suffix' => $student->name_suffix,
+                // Display-only label. Name fields and the student number are
+                // both optional, so neither may produce a broken label.
+                'display_name' => $student->formal_name,
+                'text' => trim(
+                    ($student->student_number ? $student->student_number . ' - ' : '')
+                    . ($student->formal_name !== '' ? $student->formal_name : 'Name unavailable')
+                ),
                 'violations_count' => $student->violations_count,
                 // PUPTracker ACCOUNT status — the client warns before recording
                 // a violation for an inactive student. The server independently
@@ -305,13 +328,16 @@ class StudentViolationController extends Controller
 
     public function previewViolation(Request $request): JsonResponse
     {
+        // Identify the student by the internal account id, like Admin and OSS
+        // Staff. `student_number` is not required: a valid student account may
+        // legitimately have none.
         $validated = $request->validate([
-            'student_number' => ['required', 'string'],
+            'user_id' => ['required', 'integer', 'exists:users_tbl,user_id'],
             'violation_type_id' => ['required', 'integer'],
         ]);
 
         $preview = $this->recording->previewViolationData(
-            $validated['student_number'],
+            (int) $validated['user_id'],
             (int) $validated['violation_type_id']
         );
 
@@ -328,15 +354,27 @@ class StudentViolationController extends Controller
     {
         $validated = $request->validated();
 
+        // Resolve the student from the INTERNAL account id (user_id), exactly
+        // like the Admin and OSS Staff flows. A student number is optional at
+        // the schema level (a student account can exist without one), so it
+        // must never be the lookup key or a required field.
+        $student = User::findOrFail((int) $validated['user_id']);
+
         $violationType = ViolationType::findOrFail($validated['violation_type_id']);
 
         DB::beginTransaction();
 
         try {
-            $exists = Violation::where('student_number', $validated['student_number'])
+            // Serialize simultaneous recordings for the same student so two
+            // requests cannot derive the same offense position.
+            app(\App\Services\OffenseNumberService::class)->lockStudent((int) $student->user_id);
+
+            $exists = Violation::where('user_id', $student->user_id)
                 ->where(function ($query) use ($violationType) {
-                    $query->where('violation_type', (string) $violationType->violation_type_id)
-                        ->orWhere('violation_type', $violationType->violation_type);
+                    $query->where(
+    'violation_type_id',
+    $violationType->violation_type_id
+);
                 })
                 ->whereDate('violation_date', Carbon::parse($validated['violation_date'])->toDateString())
                 // A denied violation should not block re-recording the same real
@@ -357,14 +395,22 @@ class StudentViolationController extends Controller
             $securityId = $security?->id;
 
             $violationData = [
-                'student_number' => $validated['student_number'],
-                'violation_type' => $violationType->violation_type_id,
-                'violation_date' => $validated['violation_date'],
-                'description' => trim($validated['description']),
+                'user_id' => $student->user_id,
+                // Preserve the student number when one exists; never generate
+                // or mutate one for a student who does not have it.
+                'student_number' => $student->student_number,
+'violation_type_id' => $violationType->violation_type_id,
+'violation_date' => $validated['violation_date'],
+'description' => trim($validated['description']),
+
+'identity_verified' => true,
+'identity_verified_at' => now(),
+'identity_verified_by_type' => 'security',
+'identity_verified_by_id' => $securityId,
                 // recorder_id references admins.id; security accounts are in a different table.
-                'recorder_id' => null,
-                'recorder_type' => 'security',
-                'recorder_name' => $securityLabel,
+'recorder_type' => 'security',
+'recorder_id' => null,
+'recorder_name' => $securityLabel,
                 // Security-recorded violations are sent to the admin for
                 // confirmation before they count toward the student's record.
                 'status' => Violation::STATUS_PENDING,
@@ -394,12 +440,17 @@ class StudentViolationController extends Controller
                 $student = $violation->student;
                 $studentName = $student
                     ? trim(($student->first_name ?? '') . ' ' . ($student->last_name ?? ''))
-                    : $validated['student_number'];
+                    : '';
+                $studentName = $studentName !== '' ? $studentName : 'a student';
+                $studentNumber = (string) ($student->student_number ?? '');
+                $studentLabel = $studentNumber !== ''
+                    ? $studentName . ' (' . $studentNumber . ')'
+                    : $studentName;
 
                 app(\App\Services\AdminNotificationService::class)->create(
                     type: 'violation_confirmation',
                     title: 'Violation Awaiting Confirmation',
-                    message: 'Security recorded a violation for ' . $studentName . ' (' . $validated['student_number'] . '): ' . $violationType->violation_type . '. Confirm or deny this violation.',
+                    message: 'Security recorded a violation for ' . $studentLabel . ': ' . $violationType->violation_type . '. Confirm or deny this violation.',
                     targetType: 'violation',
                     targetId: (int) $violation->violation_id,
                 );
@@ -417,13 +468,14 @@ class StudentViolationController extends Controller
 
             // Log technical detail server-side only; never leak to the client.
             Log::error('Security violation store failed', [
+                'user_id' => $request->input('user_id'),
                 'student_number' => $request->input('student_number'),
                 'error' => $exception->getMessage(),
                 'file' => $exception->getFile(),
                 'line' => $exception->getLine(),
             ]);
 
-            return \App\Support\Responses::unexpectedError();
+return \App\Support\Responses::unexpectedError();
         }
     }
 
@@ -465,22 +517,23 @@ class StudentViolationController extends Controller
             'evidence.*' => ['file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
         ]);
 
-        $violationType = $original->resolvedViolationType() ?? ViolationType::find($original->violation_type);
-
+$violationType = $original->resolvedViolationType();
         DB::beginTransaction();
 
         try {
+            app(\App\Services\OffenseNumberService::class)->lockStudent((int) $original->user_id);
+
             $securityLabel = $this->buildSecurityAccountName($security);
             $securityId = $security->id;
 
             $violationData = [
+                'user_id' => $original->user_id,
                 'student_number' => $original->student_number,
-                'violation_type' => $violationType?->violation_type_id ?? $original->violation_type,
-                'violation_date' => $validated['violation_date'],
+'violation_type_id' => $violationType?->violation_type_id,                'violation_date' => $validated['violation_date'],
                 'description' => trim($validated['description']),
-                'recorder_id' => null,
-                'recorder_type' => 'security',
-                'recorder_name' => $securityLabel,
+'recorder_type' => 'security',
+'recorder_id' => null,
+'recorder_name' => $securityLabel,
                 'status' => Violation::STATUS_PENDING,
             ];
 
@@ -500,13 +553,17 @@ class StudentViolationController extends Controller
             // Notify admins a (corrected) violation is awaiting confirmation.
             try {
                 $studentName = trim(($original->student?->first_name ?? '') . ' ' . ($original->student?->last_name ?? ''));
-                $studentName = $studentName !== '' ? $studentName : ($original->student_number ?? 'a student');
+                $studentName = $studentName !== '' ? $studentName : 'a student';
+                $studentNumber = (string) ($original->student_number ?? '');
+                $studentLabel = $studentNumber !== ''
+                    ? $studentName . ' (' . $studentNumber . ')'
+                    : $studentName;
                 $typeLabel = $violationType?->violation_type ?? 'the recorded violation';
 
                 app(\App\Services\AdminNotificationService::class)->create(
                     type: 'violation_confirmation',
                     title: 'Violation Resubmitted for Confirmation',
-                    message: 'Security resubmitted a corrected violation for ' . $studentName . ' (' . $original->student_number . '): ' . $typeLabel . '. Confirm or deny this violation.',
+                    message: 'Security resubmitted a corrected violation for ' . $studentLabel . ': ' . $typeLabel . '. Confirm or deny this violation.',
                     targetType: 'violation',
                     targetId: (int) $violation->violation_id,
                 );
@@ -640,9 +697,9 @@ class StudentViolationController extends Controller
     /**
      * Get violation statistics for a student
      */
-    private function getViolationStats(string $student_number)
+    private function getViolationStats(User $student)
     {
-        $violations = Violation::where('student_number', $student_number)
+        $violations = Violation::where('user_id', $student->user_id)
             ->where(function ($query) {
                 $this->applyRecorderScope($query);
             })
@@ -663,10 +720,10 @@ class StudentViolationController extends Controller
 
         $severityCounts = (clone $violations)
             ->leftJoin(
-                'violation_type_tbl',
-                'violation_tbl.violation_type',
-                '=',
-                'violation_type_tbl.violation_type_id'
+    'violation_type_tbl',
+    'violation_tbl.violation_type_id',
+    '=',
+    'violation_type_tbl.violation_type_id'
             )
             ->selectRaw('COALESCE(violation_type_tbl.severity_level, 0) as severity_level, COUNT(*) as count')
             ->groupBy('severity_level')
@@ -721,13 +778,12 @@ class StudentViolationController extends Controller
             return 'Security Account';
         }
 
-        $info = $security->securityInfo;
-        $legacyInfo = $security->securityProfile;
+$info = $security->securityInfo;
 
-        $fullName = trim(implode(' ', array_filter([
-            $info?->firstname ?? $legacyInfo?->firstname,
-            $info?->middlename ?? $legacyInfo?->middlename,
-            $info?->lastname ?? $legacyInfo?->lastname,
+$fullName = trim(implode(' ', array_filter([
+    $info?->firstname,
+    $info?->middlename,
+    $info?->lastname,
         ], fn ($value) => !empty($value))));
 
         if ($fullName !== '') {

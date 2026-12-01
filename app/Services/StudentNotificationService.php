@@ -2,11 +2,14 @@
 
 namespace App\Services;
 
+use App\Mail\StudentNotification;
 use App\Models\Announcement;
 use App\Models\Notification;
 use App\Models\SanctionRequest;
 use App\Models\User;
 use App\Models\Violation;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 
@@ -67,7 +70,67 @@ class StudentNotificationService
             $data['target_id'] = $targetId;
         }
 
-        return Notification::create($data);
+        $notification = Notification::create($data);
+
+// Send email only for decision-related violation notifications.
+// The existing in-app notification remains unchanged.
+if (
+    (
+        $type === 'violation'
+        && in_array($title, [
+            'Violation Notice',
+            'Violation Confirmed',
+            'Violation Rejected',
+        ], true)
+    )
+    ||
+    (
+        $type === 'sanction'
+        && in_array($title, [
+            'Sanction Request Pending',
+            'Sanction Request Approved',
+            'Sanction Request Declined',
+            'Sanction Overdue',
+            'Sanction Completed',
+            'Proof of Completion Rejected',
+            'Sanction Reopened',
+            'Service Assignment Updated',
+        ], true)
+    )
+    ||
+    (
+        $type === 'announcement'
+        && $title === 'New Announcement'
+    )    ||
+    (
+        $type === 'violation_correction'
+        && in_array($title, [
+            'Correction Request Pending',
+            'Correction Request Approved',
+            'Correction Request Rejected',
+            'Deletion Request Pending',
+            'Deletion Request Approved',
+            'Deletion Request Rejected',
+            'Violation Deletion Request Approved',
+        ], true)
+    )
+)
+{
+    try {
+        $this->sendDecisionEmail(
+            notification: $notification,
+            studentNumber: $studentNumber,
+        );
+    } catch (\Throwable $e) {
+        Log::warning('Failed to send student notification email', [
+            'notification_id' => $notification->notification_id ?? null,
+            'student_number' => $studentNumber,
+            'error' => $e->getMessage(),
+        ]);
+    }
+}
+
+return $notification;
     }
 
     /**
@@ -98,13 +161,61 @@ class StudentNotificationService
      */
     public function openUrl(Notification $notification): ?string
     {
-        return match ($notification->target_type) {
-            'violation' => $this->violationUrl((int) $notification->target_id, $notification->student_number),
-            'sanction_request' => $this->sanctionRequestUrl((int) $notification->target_id, $notification->student_number),
-            'announcement' => $this->announcementUrl((int) $notification->target_id),
-            default => $notification->link ?: null,
-        };
+return match ($notification->target_type) {
+
+    'violation' => $this->violationUrl(
+        (int) $notification->target_id,
+        $notification->student_number
+    ),
+
+    'sanction_request' => $this->sanctionRequestUrl(
+        (int) $notification->target_id,
+        $notification->student_number
+    ),
+
+    'violation_correction_request' =>
+        $this->violationCorrectionRequestUrl(
+            (int) $notification->target_id,
+            $notification->student_number
+        ),
+
+    'announcement' => $this->announcementUrl(
+        (int) $notification->target_id
+    ),
+
+    default => $notification->link ?: null,
+};
     }
+
+    private function violationCorrectionRequestUrl(
+    int $targetId,
+    string $studentNumber
+): ?string {
+
+    if (! Route::has('student.record')) {
+        return null;
+    }
+
+    $request =
+        \App\Models\ViolationCorrectionRequest::query()
+            ->where(
+                'request_id',
+                $targetId
+            )
+            ->where(
+                'student_number',
+                $studentNumber
+            )
+            ->first();
+
+    if (! $request) {
+        return null;
+    }
+
+    return route(
+        'student.record'
+    ) . '#violation-tab';
+}
 
     private function violationUrl(int $targetId, string $studentNumber): ?string
     {
@@ -151,4 +262,98 @@ class StudentNotificationService
 
         return route('student.announcements');
     }
+
+    /**
+ * Send an email for a student violation decision notification.
+ */
+private function sendDecisionEmail(
+    Notification $notification,
+    string $studentNumber
+): void {
+    $student = User::query()
+        ->where('student_number', $studentNumber)
+        ->first();
+
+    if (! $student) {
+        Log::warning('Student notification email skipped: student account not found', [
+            'notification_id' => $notification->notification_id ?? null,
+            'student_number' => $studentNumber,
+        ]);
+
+        return;
+    }
+
+    // Prefer the primary email, then fall back to the IDP email.
+    $email = trim((string) ($student->email ?? ''));
+
+    if ($email === '') {
+        $email = trim((string) ($student->idp_email ?? ''));
+    }
+
+    if ($email === '' || ! filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        Log::warning('Student notification email skipped: no valid email address', [
+            'notification_id' => $notification->notification_id ?? null,
+            'student_number' => $studentNumber,
+            'has_primary_email' => trim((string) ($student->email ?? '')) !== '',
+            'has_idp_email' => trim((string) ($student->idp_email ?? '')) !== '',
+        ]);
+
+        return;
+    }
+
+    $studentName = trim(
+        ($student->first_name ?? '') . ' ' .
+        ($student->last_name ?? '')
+    );
+
+    if ($studentName === '') {
+        $studentName = 'Student';
+    }
+
+    $actionUrl = $this->openUrl($notification);
+
+    try {
+        Mail::to($email)->send(
+            new StudentNotification(
+                notificationTitle: (string) (
+                    $notification->title ?? 'PUPTracker Notification'
+                ),
+                notificationMessage: (string) $notification->message,
+                recipientName: $studentName,
+                actionUrl: $actionUrl,
+                actionText: str_starts_with(
+                    (string) ($notification->title ?? ''),
+                    'Correction Request'
+                )
+                    ? 'View Correction Status'
+                    : 'View Student Record',
+            )
+        );
+
+        Log::info('Student notification email sent successfully', [
+            'notification_id' => $notification->notification_id ?? null,
+            'student_number' => $studentNumber,
+        ]);
+    } catch (\Throwable $e) {
+        Log::error('Failed to send student notification email', [
+            'notification_id' => $notification->notification_id ?? null,
+            'student_number' => $studentNumber,
+            'error' => $e->getMessage(),
+        ]);
+
+        try {
+            app(\App\Services\EmailIncidentService::class)->record(
+                emailType: 'Student Notification',
+                errorMessage: $e->getMessage(),
+                relatedRecordType: 'Notification',
+                relatedRecordId: $notification->notification_id ?? null,
+            );
+        } catch (\Throwable $incidentError) {
+            Log::error('Failed to record student email incident', [
+                'notification_id' => $notification->notification_id ?? null,
+                'error' => $incidentError->getMessage(),
+            ]);
+        }
+    }
+}
 }

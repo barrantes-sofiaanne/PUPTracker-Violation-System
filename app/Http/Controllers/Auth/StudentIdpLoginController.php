@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use Illuminate\Validation\Rule;
 use App\Models\Gender;
 use App\Models\Program;
 use App\Models\Section;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use App\Support\MfaService;
 
 class StudentIdpLoginController extends Controller
 {
@@ -41,6 +43,10 @@ class StudentIdpLoginController extends Controller
 
         $state = Str::random(40);
         $request->session()->put('student.idp.state', $state);
+        $request->session()->put(
+            'student.idp.state_expires_at',
+            now()->addMinutes(10)->timestamp
+        );
 
         $authorizeUrl = $baseUrl . '/auth/authorize';
 
@@ -57,8 +63,8 @@ class StudentIdpLoginController extends Controller
      *
      * Exchanges the authorization code for a token (POST /auth/token, JSON body),
      * fetches the user profile (GET /me, Bearer), maps the IdP identity to a
-     * users_tbl record, verifies the local account, and authenticates with the
-     * Laravel "student" guard.
+     * users_tbl record, verifies the local account, and stages MFA before the
+     * Laravel "student" guard is authenticated.
      */
     public function callback(Request $request)
     {
@@ -68,19 +74,37 @@ class StudentIdpLoginController extends Controller
         ]);
 
         $expectedState = $request->session()->pull('student.idp.state');
+        $expectedStateExpiresAt = $request->session()->pull('student.idp.state_expires_at');
 
-        // Validate state when the IdP echoes it back. The IdP login SPA does not
-        // always preserve state, so validation is skipped when state is absent.
+        // Some PUP IDP callback responses omit the OAuth `state` parameter.
+        // Keep the locally-created state and expiry checks so the browser's
+        // Laravel session must still be present and the login attempt must be
+        // fresh. If the provider DOES return state, require an exact match.
+        // When state is omitted by the provider, log the condition and continue
+        // (same compatibility behavior used by the Admin IDP callback).
+        $hasReturnedState = $request->filled('state');
+
         if (
-            is_string($expectedState)
-            && $expectedState !== ''
-            && $request->filled('state')
-            && ! hash_equals($expectedState, (string) $request->string('state'))
+            ! is_string($expectedState)
+            || $expectedState === ''
+            || ! is_numeric($expectedStateExpiresAt)
+            || (int) $expectedStateExpiresAt < now()->timestamp
+            || (
+                $hasReturnedState
+                && ! hash_equals($expectedState, (string) $validated['state'])
+            )
         ) {
             return redirect()->route('student.login')
                 ->withErrors([
                     'login' => 'The IDP login session expired. Please try again.',
                 ]);
+        }
+
+        if (! $hasReturnedState) {
+            Log::warning('Student IDP callback did not include OAuth state; proceeding with the active server-side login session.', [
+                'session_has_expected_state' => true,
+                'state_expired' => false,
+            ]);
         }
 
         $clientId = (string) config('services.idp.client_id');
@@ -190,6 +214,13 @@ class StudentIdpLoginController extends Controller
                     ]);
             }
 
+            // The IDP is authoritative for the identity fields. Refresh them
+            // even when the local account is not currently active: profile
+            // synchronization must not depend on account access or on the
+            // existence of violations/sanctions. The status gate below still
+            // decides whether the account may sign in.
+            $this->syncIdentityFromIdp($user, $profile);
+
             // PUPTracker ACCOUNT STATUS gate.
             //
             // Successful IDP authentication proves IDENTITY but does not grant
@@ -227,11 +258,10 @@ class StudentIdpLoginController extends Controller
                 $request->session()->put('student.idp.refresh_token', $refreshToken);
             }
 
-            Auth::guard('student')->login($user);
-            $request->session()->regenerate();
-            $request->session()->put('show_privacy_consent_modal', true);
-
-            return redirect()->route('student.dashboard');
+// The IDP subject already resolves to this local student record, so this is
+            // an established binding. Use the same completion path as first-time
+            // linking so profile_completed_at is set before dashboard access.
+            return $this->completeRegistrationFor($request, $user);
         } catch (\Throwable $exception) {
             Log::error('Student IDP login failed.', [
                 'error' => $exception->getMessage(),
@@ -260,46 +290,51 @@ class StudentIdpLoginController extends Controller
             return redirect()->route('student.idp.login');
         }
 
-        // The IDP is authoritative for identity, so the verified name and
-        // institutional email are DISPLAYED read-only instead of being asked for
-        // again. The raw IDP subject is never passed to the view as a value.
         $verifiedName = $this->displayName($profile);
         $verifiedEmail = trim((string) ($profile['email'] ?? ''));
+        $nameMatches = $this->findStudentsByIdpName($profile);
+        $matchCount = $nameMatches->count();
+        $matchMode = $matchCount === 1 ? 'single' : ($matchCount > 1 ? 'duplicate' : 'new');
+        $matchedStudent = $matchCount === 1
+            ? $nameMatches->first()
+            : null;
 
-        // Academic details are chosen by the student: PUPTracker does not hold a
-        // pre-created student record that could supply them. The dropdowns are
-        // the SAME reference tables the Admin student screens use, so there is
-        // no duplicate program/year/section/gender source.
-        $programs = Program::query()
-            ->orderBy('program_name')
-            ->get(['program_id', 'program_name']);
-
-        $years = Year::query()
-            ->orderBy('year_id')
-            ->get(['year_id', 'year']);
-
+        $programs = Program::query()->orderBy('program_name')->get(['program_id', 'program_name']);
+        $years = Year::query()->orderBy('year_id')->get(['year_id', 'year']);
         $sections = $this->sectionsForRegistration();
         $genders = $this->gendersForRegistration();
-
-        // Which of these programs offer a Ladderized track. Computed here so the
-        // rendered page and the browser both use ONE rule — the same config key
-        // the Admin student screens and the graduating report read.
         $ladderizedProgramIds = $programs
             ->filter(fn ($program): bool => $this->programSupportsLadderized($program->program_name))
-            ->pluck('program_id')
-            ->map(static fn ($id): int => (int) $id)
-            ->values()
-            ->all();
+            ->pluck('program_id')->map(static fn ($id): int => (int) $id)->values()->all();
 
         return view('student.idp-link', compact(
-            'verifiedName',
-            'verifiedEmail',
-            'programs',
-            'years',
-            'sections',
-            'genders',
+            'verifiedName', 'verifiedEmail', 'matchMode', 'matchCount',
+            'matchedStudent', 'programs', 'years', 'sections', 'genders',
             'ladderizedProgramIds'
         ));
+    }
+
+    /** Find preloaded student accounts using the verified IDP first/middle/last name. */
+    protected function findStudentsByIdpName(array $profile)
+    {
+        $first = $this->normalizeNamePart((string) ($profile['first_name'] ?? ''));
+        $middle = $this->normalizeNamePart((string) ($profile['middle_name'] ?? ''));
+        $last = $this->normalizeNamePart((string) ($profile['last_name'] ?? ''));
+
+        if ($first === '' || $last === '') {
+            return collect();
+        }
+
+        return User::query()
+            ->with(['studentInfo.program', 'studentInfo.year', 'studentInfo.section', 'gender'])
+            ->where('roles_id', 2)
+            ->whereRaw("LOWER(TRIM(COALESCE(first_name, ''))) = ?", [$first])
+            ->whereRaw("LOWER(TRIM(COALESCE(middle_name, ''))) = ?", [$middle])
+            ->whereRaw("LOWER(TRIM(COALESCE(last_name, ''))) = ?", [$last])
+            ->where(function ($query) {
+                $query->whereNull('idp_subject')->orWhere('idp_subject', '');
+            })
+            ->get();
     }
 
     /**
@@ -344,29 +379,14 @@ class StudentIdpLoginController extends Controller
     /**
      * Program names that offer a Ladderized track (BSOA / BSIT by default).
      *
-     * Read from the SAME config key the Admin student screens and the graduating
-     * report filter use, so the three can never disagree about which programs
-     * qualify. An institution can change the list via
-     * GRADUATION_REVIEW_LADDERIZED_PROGRAMS without touching any code.
+     * Delegates to App\Support\Student\LadderizedPrograms so the Student
+     * registration flow and Admin User Management can never disagree.
      *
      * @return array<int, string> upper-cased program names
      */
     protected function ladderizedProgramCodes(): array
     {
-        $configured = (array) config(
-            'graduation_review.graduating.ladderized_programs',
-            ['BSOA', 'BSIT']
-        );
-
-        $codes = array_map(
-            static fn ($name): string => strtoupper(trim((string) $name)),
-            $configured
-        );
-
-        return array_values(array_filter(
-            $codes,
-            static fn (string $name): bool => $name !== ''
-        ));
+        return app(\App\Support\Student\LadderizedPrograms::class)->codes();
     }
 
     /**
@@ -379,19 +399,8 @@ class StudentIdpLoginController extends Controller
      */
     protected function programSupportsLadderized(?string $programName): bool
     {
-        $name = strtoupper(trim((string) $programName));
-
-        if ($name === '') {
-            return false;
-        }
-
-        foreach ($this->ladderizedProgramCodes() as $code) {
-            if ($name === $code || str_contains($name, $code)) {
-                return true;
-            }
-        }
-
-        return false;
+        return app(\App\Support\Student\LadderizedPrograms::class)
+            ->supports($programName);
     }
 
     /**
@@ -405,11 +414,8 @@ class StudentIdpLoginController extends Controller
      */
     protected function resolveLadderizedSelection(int $programId, $requested): int
     {
-        $programName = Program::query()->whereKey($programId)->value('program_name');
-
-        return $this->programSupportsLadderized($programName)
-            ? (int) ($requested ?? 0)
-            : 0;
+        return app(\App\Support\Student\LadderizedPrograms::class)
+            ->resolveForProgram($programId, $requested);
     }
 
     /**
@@ -431,164 +437,264 @@ class StudentIdpLoginController extends Controller
     public function linkAccount(Request $request)
     {
         $profile = $this->pendingProfile($request);
-
-        // No verified IDP identity staged -> refuse. This is the only gate that
-        // authorises registration, so it must never be bypassable.
         if ($profile === null) {
-            return redirect()->route('student.login')
-                ->withErrors([
-                    'login' => 'Your PUP IDP session has expired. Please sign in again.',
-                ]);
+            return redirect()->route('student.login')->withErrors([
+                'login' => 'Your PUP IDP session has expired. Please sign in again.',
+            ]);
         }
 
+        $idpSubject = trim((string) ($profile['subject'] ?? ''));
+        if ($idpSubject === '') {
+            return redirect()->route('student.login')->withErrors([
+                'login' => 'Your IDP profile is missing its identity reference. Please try again.',
+            ]);
+        }
+
+        $idpEmail = strtolower(trim((string) ($profile['email'] ?? '')));
+
+        // Idempotency: an IDP subject already linked to a student always signs in
+        // to that same local account; it must never create or select another one.
+        $alreadyLinked = User::query()->where('idp_subject', $idpSubject)->first();
+        if ($alreadyLinked) {
+            if (! $this->userIsStudent($alreadyLinked) || ! $alreadyLinked->isActiveAccount()) {
+                return redirect()->route('student.login')->withErrors([
+                    'login' => 'This PUPTracker student account is not eligible to sign in.',
+                ]);
+            }
+
+            // Keep the canonical profile current even when the account was
+            // already linked (re-submitted registration / corrected details).
+            $this->persistIdpBinding($alreadyLinked, $idpSubject, $idpEmail, $profile);
+            $this->touchLastLogin($alreadyLinked);
+
+            return $this->completeRegistrationFor($request, $alreadyLinked);
+        }
+
+        $mode = (string) $request->input('match_mode');
+        $nameMatches = $this->findStudentsByIdpName($profile);
+
+        if ($mode === 'single') {
+            // Re-check the unique name match on the server; never trust a posted user_id.
+            if ($nameMatches->count() !== 1) {
+                return redirect()->route('student.idp.link')->withErrors([
+                    'registration' => 'The matching student records changed. Please review the updated result.',
+                ]);
+            }
+            $student = $nameMatches->first();
+            $selectedProgramName = Program::query()
+                ->whereKey((int) $request->input('program_id'))
+                ->value('program_name');
+            $ladderizedRules = $this->programSupportsLadderized($selectedProgramName)
+                ? ['required', 'in:0,1']
+                : ['nullable', 'in:0,1'];
+
+            $validated = $request->validate([
+                'student_number' => ['required', 'string', 'max:15'],
+                'program_id' => ['required', 'integer', 'exists:program_tbl,program_id'],
+                'year_id' => ['required', 'integer', 'exists:year_tbl,year_id'],
+                'section_id' => ['required', 'integer', 'exists:section_tbl,section_id'],
+                'ladderized' => $ladderizedRules,
+                'privacy_acknowledged' => ['accepted'],
+            ], [
+                'privacy_acknowledged.accepted' => 'Please acknowledge the PUPTracker Privacy Statement to continue.',
+            ]);
+            return $this->bindExistingStudent($request, $student, $idpSubject, $idpEmail, $profile, $validated);
+        }
+
+        if ($mode === 'duplicate') {
+            if ($nameMatches->count() < 2) {
+                return redirect()->route('student.idp.link')->withErrors([
+                    'registration' => 'The duplicate-name results changed. Please review the updated result.',
+                ]);
+            }
+            $validated = $request->validate([
+                'student_number' => ['required', 'string', 'max:15'],
+                'program_id' => ['required', 'integer', 'exists:program_tbl,program_id'],
+                'section_id' => ['required', 'integer', 'exists:section_tbl,section_id'],
+                'confirm_record' => ['accepted'],
+                'privacy_acknowledged' => ['accepted'],
+            ]);
+            $candidates = $nameMatches->filter(function ($candidate) use ($validated) {
+                $info = $candidate->studentInfo;
+                return $info
+                    && trim((string) $candidate->student_number) === trim((string) $validated['student_number'])
+                    && (int) $info->program_id === (int) $validated['program_id']
+                    && (int) $info->section_id === (int) $validated['section_id'];
+            });
+
+            if ($candidates->count() !== 1) {
+                return back()->withInput()->withErrors([
+                    'registration' => $candidates->isEmpty()
+                        ? 'We could not verify a unique record using those details. Please check them or contact an administrator.'
+                        : 'Those details still match more than one record. Please contact an administrator for assistance.',
+                ]);
+            }
+            return $this->bindExistingStudent($request, $candidates->first(), $idpSubject, $idpEmail, $profile);
+        }
+
+        if ($mode !== 'new' || $nameMatches->isNotEmpty()) {
+            return redirect()->route('student.idp.link')->withErrors([
+                'registration' => 'The matching result changed. Please review the page and try again.',
+            ]);
+        }
+
+        // No existing student with this full name: allow first-time registration.
         $validated = $request->validate([
-            'student_number' => ['required', 'string', 'max:50'],
+            'student_number' => ['required', 'string', 'max:15'],
             'program_id' => ['required', 'integer', 'exists:program_tbl,program_id'],
             'year_id' => ['required', 'integer', 'exists:year_tbl,year_id'],
             'section_id' => ['required', 'integer', 'exists:section_tbl,section_id'],
             'gender_id' => ['required', 'integer', 'exists:gender_tbl,gender_id'],
-            // Only submitted when the chosen program offers the option; the
-            // server re-checks the program before it is stored.
-            'ladderized' => ['nullable', 'in:0,1'],
-            // The student must acknowledge the Information Privacy Notice.
             'privacy_acknowledged' => ['accepted'],
-        ], [
-            'student_number.required' => 'Please enter your student number.',
-            'student_number.max' => 'The student number may not be longer than 50 characters.',
-            'program_id.required' => 'Please select your program/course.',
-            'program_id.exists' => 'Please select a valid program/course.',
-            'year_id.required' => 'Please select your year level.',
-            'year_id.exists' => 'Please select a valid year level.',
-            'section_id.required' => 'Please select your section.',
-            'section_id.exists' => 'Please select a valid section.',
-            'gender_id.required' => 'Please select your gender.',
-            'gender_id.exists' => 'Please select a valid gender.',
-            'ladderized.in' => 'Please choose whether you are a ladderized student.',
-            'privacy_acknowledged.accepted' => 'Please read and acknowledge the Information Privacy Notice to continue.',
+            // The ladderized answer is optional in the browser (the field is
+            // hidden until an eligible program is chosen). Only the two allowed
+            // values are accepted; anything else is rejected outright.
+            'ladderized' => ['nullable', 'in:0,1'],
         ]);
 
-        $idpSubject = (string) $profile['subject'];
-
-        // ---- Duplicate protection ------------------------------------------
-        // Already registered under this IDP identity: never create a second
-        // account. Sign the student in and send them to the dashboard instead.
-        $existing = User::query()->where('idp_subject', $idpSubject)->first();
-
-        if ($existing) {
-            return $this->completeRegistrationFor($request, $existing);
-        }
-
-        // Student number already belongs to a different account. Reject without
-        // revealing anything about that account.
-        $numberTaken = User::query()
-            ->where('student_number', $validated['student_number'])
-            ->exists();
-
-        if ($numberTaken) {
-            $this->logSecurityEvent('Registration rejected: student number already registered', [
-                'idp_subject' => $idpSubject,
+        if (User::query()->where('student_number', trim($validated['student_number']))->exists()) {
+            return back()->withInput()->withErrors([
+                'student_number' => 'That student number is already registered. Please contact an administrator to link your existing record.',
             ]);
-
-            return back()
-                ->withInput($request->except(['_token']))
-                ->withErrors([
-                    'student_number' => 'That student number is already registered. Please check the number, or sign in to the existing account.',
-                ]);
         }
 
-        // ---- Atomic account creation --------------------------------------
-        // Creating the user + enrollment info + IDP link is one transaction: a
-        // failure anywhere leaves NO partial account behind.
+        // The server decides whether the chosen program supports the ladderized
+        // track. A forged "ladderized=1" for an ineligible program is discarded
+        // here, never persisted. Missing/omitted values default to 0.
+        $ladderized = $this->resolveLadderizedSelection(
+            (int) $validated['program_id'],
+            $validated['ladderized'] ?? null
+        );
+
         try {
-            $student = DB::transaction(function () use ($validated, $profile, $idpSubject) {
-                $statusId = $this->defaultStudentStatusId();
-
+            $student = DB::transaction(function () use ($validated, $profile, $idpSubject, $idpEmail, $ladderized) {
                 $student = User::create([
-                    // Verified IDP identity — never from the request.
                     'idp_subject' => $idpSubject,
-                    'idp_email' => $this->normalizedEmail($profile),
+                    'idp_email' => $idpEmail ?: null,
+                    'email' => $idpEmail ?: null,
                     'idp_connected_at' => now(),
-
-                    // Collected during registration.
-                    'student_number' => trim((string) $validated['student_number']),
-
+                    'student_number' => trim($validated['student_number']),
                     'gender_id' => (int) $validated['gender_id'],
-                    'status_id' => $statusId,
-                    'roles_id' => 2,           // student role
-                    'password_hash' => '',     // authentication is IDP-only
-
-                    // Identity fields start from the verified IDP profile.
+                    'status_id' => $this->defaultStudentStatusId(),
+                    'roles_id' => 2,
+                    'password_hash' => '',
                     'first_name' => trim((string) ($profile['first_name'] ?? '')) ?: null,
                     'middle_name' => trim((string) ($profile['middle_name'] ?? '')) ?: null,
                     'last_name' => trim((string) ($profile['last_name'] ?? '')) ?: null,
                     'name_suffix' => trim((string) ($profile['suffix'] ?? '')) ?: null,
-
                     'profile_completed_at' => now(),
                 ]);
-
-                // Enrollment record (program / year / section). Created, not matched.
-                // The Ladderized flag is resolved on the server: it is stored only
-                // for the programs that actually offer it, so hiding the field (or
-                // a forged POST) can never set it on a non-ladderized program.
                 $this->createStudentInfo(
                     $student,
                     (int) $validated['program_id'],
                     (int) $validated['year_id'],
                     (int) $validated['section_id'],
-                    $this->resolveLadderizedSelection(
-                        (int) $validated['program_id'],
-                        $validated['ladderized'] ?? null
-                    )
+                    $ladderized
                 );
-
                 return $student;
             });
-        } catch (\Illuminate\Database\QueryException $e) {
-            // Unique-constraint race: two registrations for the same IDP subject
-            // (or the same student number) arrived together. One won; this one
-            // must NOT create a duplicate.
-            $winner = User::query()->where('idp_subject', $idpSubject)->first();
-
-            if ($winner) {
-                return $this->completeRegistrationFor($request, $winner);
-            }
-
-            if ($this->isUniqueViolation($e)) {
-                return back()
-                    ->withInput($request->except(['_token']))
-                    ->withErrors([
-                        'student_number' => 'That student number was just registered. Please sign in instead.',
-                    ]);
-            }
-
-            $this->logSecurityEvent('Registration failed with a database error', [
-                'idp_subject' => $idpSubject,
-                'error' => $e->getMessage(),
-            ]);
-
-            return back()
-                ->withInput($request->except(['_token']))
-                ->withErrors([
-                    'registration' => 'We could not complete your registration right now. Please try again.',
-                ]);
         } catch (\Throwable $e) {
-            $this->logSecurityEvent('Registration failed', [
+            $this->logSecurityEvent('New student IDP registration failed', [
                 'idp_subject' => $idpSubject,
                 'error' => $e->getMessage(),
             ]);
-
-            return back()
-                ->withInput($request->except(['_token']))
-                ->withErrors([
-                    'registration' => 'We could not complete your registration right now. Please try again.',
-                ]);
+            return back()->withInput()->withErrors([
+                'registration' => 'We could not complete your registration. Please verify your information or contact an administrator.',
+            ]);
         }
 
-        $this->logSecurityEvent('Student self-registration completed', [
-            'idp_subject' => $idpSubject,
-            'user_id' => $student->user_id,
-        ]);
+        return $this->completeRegistrationFor($request, $student);
+    }
 
+    /** Bind the verified IDP identity to one existing, unlinked student record. */
+    protected function bindExistingStudent(Request $request, User $candidate, string $idpSubject, string $email, array $profile, array $academicData = []): RedirectResponse
+    {
+        try {
+            $student = DB::transaction(function () use ($candidate, $idpSubject, $email, $profile, $academicData) {
+                $student = User::query()->whereKey($candidate->user_id)->lockForUpdate()->firstOrFail();
+                if (! $this->userIsStudent($student) || ! $student->isActiveAccount()) {
+                    throw new \RuntimeException('The selected student account is not eligible for linking.');
+                }
+                if (trim((string) ($student->idp_subject ?? '')) !== '') {
+                    throw new \RuntimeException('This student record is already linked to an IDP identity.');
+                }
+                if (User::query()->where('idp_subject', $idpSubject)->where('user_id', '!=', $student->user_id)->exists()) {
+                    throw new \RuntimeException('This IDP identity is already linked to another student record.');
+                }
+                if ($academicData !== []) {
+                    $studentNumber = trim((string) $academicData['student_number']);
+                    $duplicateNumber = User::query()
+                        ->where('student_number', $studentNumber)
+                        ->where('user_id', '!=', $student->user_id)
+                        ->exists();
+
+                    if ($duplicateNumber) {
+                        throw new \RuntimeException('The submitted student number is already assigned to another account.');
+                    }
+
+                    $previousStudentNumber = trim((string) $student->student_number);
+                    $student->student_number = $studentNumber;
+                    $student->saveOrFail();
+
+                    // Backfill legacy violation rows to the immutable local user_id.
+                    if (Schema::hasTable('violation_tbl') && Schema::hasColumn('violation_tbl', 'user_id')) {
+                        DB::table('violation_tbl')
+                            ->whereNull('user_id')
+                            ->where('student_number', $previousStudentNumber)
+                            ->update(['user_id' => $student->user_id]);
+                    }
+
+                    // Keep the current student number synchronized as a
+                    // display snapshot. Ownership remains anchored to user_id;
+                    // only THIS account's records are touched.
+                    app(\App\Services\StudentProfileSyncService::class)
+                        ->synchronizeStudentNumber(
+                            $student,
+                            $studentNumber,
+                            $previousStudentNumber
+                        );
+
+                    $ladderized = $this->resolveLadderizedSelection(
+                        (int) $academicData['program_id'],
+                        $academicData['ladderized'] ?? null
+                    );
+
+                    $studentInfoData = [
+                        'program_id' => (int) $academicData['program_id'],
+                        'year_id' => (int) $academicData['year_id'],
+                        'section_id' => (int) $academicData['section_id'],
+                    ];
+
+                    if (Schema::hasColumn('student_info_tbl', 'ladderized')) {
+                        $studentInfoData['ladderized'] = $ladderized;
+                    }
+
+                    $student->studentInfo()->updateOrCreate(
+                        ['user_id' => $student->user_id],
+                        $studentInfoData
+                    );
+                }
+
+                $this->persistIdpBinding($student, $idpSubject, $email, $profile);
+                $student->refresh();
+                if ((string) $student->idp_subject !== $idpSubject) {
+                    throw new \RuntimeException('The IDP identity could not be saved.');
+                }
+                $student->profile_completed_at = $student->profile_completed_at ?? now();
+                $student->saveOrFail();
+                $this->touchLastLogin($student);
+                return $student;
+            });
+        } catch (\Throwable $e) {
+            $this->logSecurityEvent('Existing student IDP linking failed', [
+                'idp_subject' => $idpSubject,
+                'user_id' => $candidate->user_id,
+                'error' => $e->getMessage(),
+            ]);
+            return back()->withInput()->withErrors([
+                'registration' => 'We could not link this student record. Please verify the information or contact an administrator.',
+            ]);
+        }
         return $this->completeRegistrationFor($request, $student);
     }
 
@@ -602,6 +708,26 @@ class StudentIdpLoginController extends Controller
      */
     protected function completeRegistrationFor(Request $request, User $student): \Illuminate\Http\RedirectResponse
     {
+        // Never mark a profile complete unless this existing record has a
+        // confirmed permanent IDP identity binding.
+        if (trim((string) ($student->idp_subject ?? '')) === '') {
+            Log::warning('Student IDP completion blocked: missing permanent IDP binding', [
+                'user_id' => $student->user_id,
+            ]);
+
+            return redirect()->route('student.login')
+                ->withErrors([
+                    'login' => 'Your PUP IDP account is not yet linked to a student record. Please sign in again.',
+                ]);
+        }
+
+        // A successfully linked existing student record is complete for the
+        // Student Module profile gate. Do not change student or enrollment data.
+        if (empty($student->profile_completed_at)) {
+            $student->profile_completed_at = now();
+            $student->save();
+        }
+
         $request->session()->forget([
             'student.idp.pending_profile',
             'student.idp.pending_subject',
@@ -611,12 +737,15 @@ class StudentIdpLoginController extends Controller
             'student.idp.pending_year_id',
         ]);
 
-        Auth::guard('student')->login($student);
+        // Student IDP is the authentication provider; do not start local MFA.
+        Auth::guard('student')->login($student, false);
         $request->session()->regenerate();
+
+        // Show the privacy and terms modal after every successful login.
         $request->session()->put('show_privacy_consent_modal', true);
 
-        return redirect()->route('student.dashboard')
-            ->with('success', 'Registration completed successfully. You may now access PUPTracker.');
+        return redirect()->route('student.dashboard');
+
     }
 
     /**
@@ -858,31 +987,46 @@ class StudentIdpLoginController extends Controller
     }
 
     /**
-     * Persist the IdP subject binding + authoritative identity on the local user.
+     * Persist only the IDP link fields on the existing PUPTracker student.
      *
-     * idp_subject is the permanent identity link; idp_email and the name fields
-     * (first/middle/last/name_suffix) are refreshed from the IDP profile on
-     * every login because the IDP is the authoritative source for identity.
+     * PUPTracker remains authoritative for the preloaded student name,
+     * student number, enrollment, gender, status, and disciplinary records.
+     * The IDP contributes the permanent subject and the email address only.
+     * Database errors deliberately propagate so linking cannot appear
+     * successful when the binding was not saved.
      */
     protected function persistIdpBinding(User $user, string $idpSubject, string $email, array $profile = []): void
     {
-        try {
-            $wasFirstLink = $user->idp_subject === null || (string) $user->idp_subject === '';
+        $idpSubject = trim($idpSubject);
+        $email = strtolower(trim($email));
 
-            $user->forceFill([
-                'idp_subject' => $idpSubject,
-                'idp_email' => $email !== '' ? $email : $user->idp_email,
-                'idp_connected_at' => $wasFirstLink ? now() : ($user->idp_connected_at ?? now()),
-            ])->save();
-
-            // IDP is authoritative for name identity — refresh the local snapshot
-            // from the authenticated profile (fresh from /me).
-            if ($profile !== []) {
-                $this->syncIdentityFromIdp($user->fresh(), $profile);
-            }
-        } catch (\Throwable $e) {
-            Log::warning('Could not update idp fields', ['error' => $e->getMessage()]);
+        if ($idpSubject === '') {
+            throw new \InvalidArgumentException('The IDP subject cannot be empty.');
         }
+
+        $wasFirstLink = trim((string) ($user->idp_subject ?? '')) === '';
+
+        $changes = [
+            'idp_subject' => $idpSubject,
+            'idp_connected_at' => $wasFirstLink
+                ? now()
+                : ($user->idp_connected_at ?? now()),
+        ];
+
+        if ($email !== '') {
+            // Store the verified IDP email in the account's primary email
+            // field (used by existing PUPTracker features) and retain the
+            // IDP-specific copy for identity/audit purposes.
+            $changes['email'] = $email;
+            $changes['idp_email'] = $email;
+        }
+
+        $user->forceFill($changes)->saveOrFail();
+
+        // Refresh the IDP-owned identity fields on EVERY successful binding /
+        // login so Admin, Security, OSS Staff and the Student module read the
+        // latest canonical profile through the User relationship.
+        $this->syncIdentityFromIdp($user, $profile);
     }
 
     /**

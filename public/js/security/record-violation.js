@@ -76,7 +76,123 @@ document.addEventListener("DOMContentLoaded", function () {
     const showAlert = (icon, title, text) => {
         Swal.fire({ icon, title, text });
     };
+    // ---------------------------------------------------------------
+    // SMART VIOLATION DESCRIPTION
+    // Generates editable descriptions from the selected violation type.
+    // Supports placeholders such as {hair_color} and {uniform_item}.
+    // ---------------------------------------------------------------
 
+    const violationDescriptionTemplates = new Map();
+
+    const descriptionFieldContainer = (() => {
+        const description = document.getElementById("description");
+
+        if (!description) return null;
+
+        let container = document.getElementById("smartDescriptionFields");
+
+        if (!container) {
+            container = document.createElement("div");
+            container.id = "smartDescriptionFields";
+            container.className = "mb-3 d-none";
+
+            description.parentElement.insertBefore(container, description);
+        }
+
+        return container;
+    })();
+
+    const formatDescriptionLabel = (key) => {
+        return key
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, (letter) => letter.toUpperCase());
+    };
+
+    const renderSmartDescriptionFields = (template) => {
+        const description = document.getElementById("description");
+
+        if (!description || !descriptionFieldContainer) return;
+
+        descriptionFieldContainer.innerHTML = "";
+        descriptionFieldContainer.classList.add("d-none");
+
+        if (!template || typeof template !== "string") {
+            description.value = "";
+            return;
+        }
+
+        const placeholders = [
+            ...new Set(
+                [...template.matchAll(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g)].map(
+                    (match) => match[1],
+                ),
+            ),
+        ];
+
+        if (placeholders.length === 0) {
+            description.value = template;
+            return;
+        }
+
+        descriptionFieldContainer.classList.remove("d-none");
+
+        const heading = document.createElement("label");
+        heading.className = "form-label fw-semibold";
+        heading.textContent = "Incident Details";
+
+        descriptionFieldContainer.appendChild(heading);
+
+        const fieldValues = {};
+
+        const updateGeneratedDescription = () => {
+            let generatedDescription = template;
+
+            placeholders.forEach((placeholder) => {
+                const value = fieldValues[placeholder] || "";
+
+                const pattern = new RegExp(
+                    `\\{\\{?\\s*${placeholder}\\s*\\}?\\}`,
+                    "g",
+                );
+
+                generatedDescription = generatedDescription.replace(
+                    pattern,
+                    value,
+                );
+            });
+
+            description.value = generatedDescription;
+            description.dispatchEvent(new Event("input", { bubbles: true }));
+        };
+
+        placeholders.forEach((key) => {
+            const wrapper = document.createElement("div");
+            wrapper.className = "mb-2";
+
+            const label = document.createElement("label");
+            label.className = "form-label";
+            label.textContent = formatDescriptionLabel(key);
+
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "form-control";
+            input.placeholder = `Enter ${formatDescriptionLabel(key).toLowerCase()}`;
+
+            input.dataset.descriptionField = key;
+
+            input.addEventListener("input", () => {
+                fieldValues[key] = input.value.trim();
+                updateGeneratedDescription();
+            });
+
+            wrapper.appendChild(label);
+            wrapper.appendChild(input);
+
+            descriptionFieldContainer.appendChild(wrapper);
+        });
+
+        description.value = template;
+    };
     const stepPanels = [studentStep, violationStep, evidenceStep, reviewStep];
     const indicators = [
         studentIndicator,
@@ -203,6 +319,17 @@ document.addEventListener("DOMContentLoaded", function () {
     // Optional explicit deviceId (when the browser exposes multiple cameras
     // that are not cleanly split into front/back via facingMode).
     let cameraDeviceId = null;
+    // Guards against overlapping camera switches and stale stream application.
+    let cameraSwitchInProgress = false;
+    let cameraRequestToken = 0;
+    // Guards against overlapping capture processing (one capture at a time).
+    let captureInProgress = false;
+
+    // readyState threshold for "the video has decoded current frame data".
+    const HAVE_CURRENT_DATA =
+        (typeof HTMLMediaElement !== "undefined" &&
+            HTMLMediaElement.HAVE_CURRENT_DATA) ||
+        2;
 
     const phNow = () => {
         return new Date(
@@ -220,6 +347,60 @@ document.addEventListener("DOMContentLoaded", function () {
 
     const currentStudentNumber = () =>
         document.getElementById("selectedStudentNumber").value || "";
+
+    /**
+     * Display-only student label.
+     *
+     * The ACCOUNT id (user_id) is the student identity; name fields and the
+     * student number are optional profile data. A missing name must therefore
+     * never render as "undefined, undefined" nor block selection.
+     */
+    const studentDisplayName = (student) => {
+        const last = String(student?.last_name ?? "").trim();
+        const first = String(student?.first_name ?? "").trim();
+
+        if (last === "" && first === "") {
+            return "Name unavailable";
+        }
+
+        if (last === "") {
+            return first;
+        }
+
+        return first === "" ? last : `${last}, ${first}`;
+    };
+
+    // ---------------------------------------------------------------
+    // Privacy face-blur protection
+    // Uses the same MediaPipe face-blur module as Admin and OSS Staff.
+    // ---------------------------------------------------------------
+    const getFaceBlur = () => window.PUPTrackerFaceBlur || null;
+
+    // Forward camera/video diagnostics to the shared logger (same prefix).
+    const cameraDebug = (message, data) => {
+        try {
+            const faceBlur = getFaceBlur();
+            if (faceBlur && typeof faceBlur.logCameraDebug === "function") {
+                faceBlur.logCameraDebug(message, data);
+            }
+        } catch (e) {
+            // Diagnostic logging must never break capture.
+        }
+    };
+
+    const initializePrivacyFaceBlur = async () => {
+        const faceBlur = getFaceBlur();
+
+        if (!faceBlur) {
+            throw new Error(
+                "The privacy face-blur module is not available. Capture is disabled.",
+            );
+        }
+
+        await faceBlur.initializeFaceDetector();
+
+        return faceBlur;
+    };
 
     const updateLiveWatermark = () => {
         if (liveWatermarkStudent) {
@@ -369,12 +550,110 @@ document.addEventListener("DOMContentLoaded", function () {
     openCameraBtn &&
         openCameraBtn.addEventListener("click", openSecurityNotice);
 
+    // Wait until the attached MediaStream has actually produced a decoded,
+    // current video frame. This is the real readiness signal — the capture
+    // button must not be enabled merely because getUserMedia() resolved or the
+    // detector initialized. `requestVideoFrameCallback` (when available) gives
+    // an authoritative "a frame was presented" signal; `loadeddata` /
+    // `loadedmetadata` + `readyState` + non-zero dimensions are the fallback.
+    const waitForVideoReady = (video, token) => {
+        return new Promise((resolve, reject) => {
+            const isReady = () =>
+                video.readyState >= HAVE_CURRENT_DATA &&
+                video.videoWidth > 0 &&
+                video.videoHeight > 0;
+
+            const superseded = () => {
+                cleanup();
+                reject(new Error("camera request superseded"));
+            };
+
+            const finish = () => {
+                if (token !== cameraRequestToken) {
+                    superseded();
+                    return;
+                }
+                if (isReady()) {
+                    cameraDebug("video ready", {
+                        readyState: video.readyState,
+                        videoWidth: video.videoWidth,
+                        videoHeight: video.videoHeight,
+                        paused: video.paused,
+                        currentTime: video.currentTime,
+                        hasRequestVideoFrameCallback:
+                            typeof video.requestVideoFrameCallback ===
+                            "function",
+                    });
+                    cleanup();
+                    resolve();
+                }
+            };
+
+            const onLoadedData = () => finish();
+            const onLoadedMetadata = () => finish();
+            const onFrame = () => finish();
+
+            let frameCallbackId = null;
+
+            // A final safety net — never the primary readiness mechanism.
+            const timeoutId = setTimeout(() => {
+                cleanup();
+                if (token !== cameraRequestToken) {
+                    reject(new Error("camera request superseded"));
+                } else if (isReady()) {
+                    resolve();
+                } else {
+                    cameraDebug("video not ready (timeout)", {
+                        readyState: video.readyState,
+                        videoWidth: video.videoWidth,
+                        videoHeight: video.videoHeight,
+                        paused: video.paused,
+                    });
+                    reject(new Error("Camera video frame timeout"));
+                }
+            }, 10000);
+
+            const cleanup = () => {
+                clearTimeout(timeoutId);
+                if (
+                    frameCallbackId !== null &&
+                    typeof video.cancelVideoFrameCallback === "function"
+                ) {
+                    video.cancelVideoFrameCallback(frameCallbackId);
+                }
+                video.removeEventListener("loadeddata", onLoadedData);
+                video.removeEventListener("loadedmetadata", onLoadedMetadata);
+            };
+
+            // Prefer the frame-presented callback to wait for a REAL decoded
+            // frame from the newly attached stream.
+            if (typeof video.requestVideoFrameCallback === "function") {
+                frameCallbackId = video.requestVideoFrameCallback(onFrame);
+            }
+
+            video.addEventListener("loadeddata", onLoadedData);
+            video.addEventListener("loadedmetadata", onLoadedMetadata);
+
+            // Kick playback; muted autoplay should already be running.
+            const playPromise = video.play ? video.play() : null;
+            if (playPromise && typeof playPromise.then === "function") {
+                playPromise.then(finish).catch(finish);
+            }
+
+            // Fast path: already ready (e.g. stream reused without re-attach).
+            finish();
+        });
+    };
+
     // Core camera start. `deviceId` (when provided) pins an exact camera;
     // otherwise `facingMode` ('user' | 'environment') is requested as ideal.
     const startStream = (facingMode, deviceId) => {
         if (facingMode) {
             cameraFacingMode = facingMode;
         }
+        // A monotonically increasing token invalidates any in-flight stream
+        // request that resolves after a newer camera selection.
+        const token = ++cameraRequestToken;
         showCameraLive();
         if (capturePhotoBtn) {
             capturePhotoBtn.disabled = true; // enabled only after stream is live
@@ -384,12 +663,19 @@ document.addEventListener("DOMContentLoaded", function () {
             ? { deviceId: { exact: deviceId } }
             : { facingMode: { ideal: cameraFacingMode } };
 
-        navigator.mediaDevices
+        return navigator.mediaDevices
             .getUserMedia({
                 video: videoConstraint,
                 audio: false,
             })
-            .then(function (stream) {
+            .then(async function (stream) {
+                // A newer request superseded this one — discard the stale stream.
+                if (token !== cameraRequestToken) {
+                    stream.getTracks().forEach(function (track) {
+                        track.stop();
+                    });
+                    return;
+                }
                 cameraStream = stream;
                 cameraActive = true;
                 cameraPausedByInterruption = false;
@@ -397,7 +683,94 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (cameraPreview) {
                     cameraPreview.srcObject = stream;
                 }
-                // Capture is enabled only after the stream initializes.
+
+                cameraDebug("stream acquired", {
+                    facingMode: cameraFacingMode,
+                    deviceIdRequested: !!deviceId,
+                    settings: (() => {
+                        try {
+                            const t = stream.getVideoTracks()[0];
+                            if (!t || typeof t.getSettings !== "function") {
+                                return null;
+                            }
+                            const s = t.getSettings();
+                            return {
+                                facingMode: s.facingMode || null,
+                                width: s.width || null,
+                                height: s.height || null,
+                                frameRate: s.frameRate || null,
+                                aspectRatio: s.aspectRatio || null,
+                            };
+                        } catch (e) {
+                            return null;
+                        }
+                    })(),
+                });
+
+                // ---------------------------------------------------------------
+                // 1. Video readiness: wait for a decoded, current frame from the
+                //    newly attached stream BEFORE enabling capture.
+                // ---------------------------------------------------------------
+                try {
+                    await waitForVideoReady(cameraPreview, token);
+                } catch (error) {
+                    if (token !== cameraRequestToken) {
+                        stream.getTracks().forEach(function (track) {
+                            track.stop();
+                        });
+                        return;
+                    }
+                    stream.getTracks().forEach(function (track) {
+                        track.stop();
+                    });
+                    cameraStream = null;
+                    cameraActive = false;
+                    if (cameraPreview) {
+                        cameraPreview.srcObject = null;
+                    }
+                    showCameraIdle();
+                    reportSecurityEvent(
+                        "CAMERA_ERROR",
+                        { reason: "video frame not ready" },
+                        "warning",
+                    );
+                    showAlert(
+                        "error",
+                        "Camera not ready",
+                        "The camera video frame could not be loaded. Please try again.",
+                    );
+                    return;
+                }
+
+                // ---------------------------------------------------------------
+                // 2. Privacy protection MUST initialize before capture is enabled.
+                // ---------------------------------------------------------------
+                try {
+                    await initializePrivacyFaceBlur();
+                } catch (error) {
+                    stream.getTracks().forEach(function (track) {
+                        track.stop();
+                    });
+                    cameraStream = null;
+                    cameraActive = false;
+                    if (cameraPreview) {
+                        cameraPreview.srcObject = null;
+                    }
+                    showCameraIdle();
+                    reportSecurityEvent(
+                        "CAMERA_ERROR",
+                        { reason: "face blur initialization failed" },
+                        "warning",
+                    );
+                    showAlert(
+                        "error",
+                        "Privacy protection unavailable",
+                        "The face-blur protection could not be initialized. The photo was not captured. Please try again.",
+                    );
+                    return;
+                }
+
+                // Capture is enabled only after the video frame AND privacy ready.
                 if (capturePhotoBtn) {
                     capturePhotoBtn.disabled = false;
                 }
@@ -406,6 +779,9 @@ document.addEventListener("DOMContentLoaded", function () {
                 reportSecurityEvent("CAMERA_INITIALIZED", null, "info");
             })
             .catch(function (error) {
+                if (token !== cameraRequestToken) {
+                    return;
+                }
                 cameraActive = false;
                 if (error && error.name === "OverconstrainedError") {
                     // The requested facingMode / device is not available here.
@@ -549,8 +925,9 @@ document.addEventListener("DOMContentLoaded", function () {
             });
     };
 
-    const stopCamera = () => {
-        stopLiveClock();
+    // Stop the active video tracks without tearing down the UI panels. Used by
+    // camera switching so the live preview can be re-used for the new camera.
+    const stopCameraTracks = () => {
         if (cameraStream) {
             cameraStream.getTracks().forEach(function (track) {
                 track.stop();
@@ -562,6 +939,14 @@ document.addEventListener("DOMContentLoaded", function () {
         if (cameraPreview) {
             cameraPreview.srcObject = null;
         }
+    };
+
+    const stopCamera = () => {
+        stopLiveClock();
+        // Invalidate any in-flight stream request so a stale resolution can
+        // never overwrite a newer camera selection.
+        cameraRequestToken += 1;
+        stopCameraTracks();
         if (capturePhotoBtn) {
             capturePhotoBtn.disabled = true;
         }
@@ -578,84 +963,50 @@ document.addEventListener("DOMContentLoaded", function () {
             stopCamera();
         });
 
-    // Flip between the front and back camera. The most reliable approach is to
-    // enumerate the physical video inputs and start the NEXT one (rotating).
-    // Most phones expose a front and a back camera, so each tap swaps them.
-    // On a single-camera desktop the enumeration yields one device and the tap
-    // simply restarts that same camera (no visible effect, which is expected).
+    // Flip between the front and back camera. `facingMode` is the authority on
+    // mobile (some browsers expose incomplete device labels/ids), so we toggle
+    // 'user' <-> 'environment' directly and only fall back to device
+    // enumeration if the requested facing mode is not available
+    // (OverconstrainedError). A single tap switches immediately.
     flipCameraBtn &&
         flipCameraBtn.addEventListener("click", function () {
             // Cannot flip while paused for a possible screen-capture /
-            // interruption — the user must return to the window first.
-            if (!cameraActive || cameraPausedByInterruption) {
+            // interruption, or while a previous switch is still in flight.
+            if (
+                !cameraActive ||
+                cameraPausedByInterruption ||
+                cameraSwitchInProgress
+            ) {
                 return;
             }
             if (
                 !navigator.mediaDevices ||
-                !navigator.mediaDevices.enumerateDevices
+                !navigator.mediaDevices.getUserMedia
             ) {
                 return;
             }
+
+            const nextMode =
+                cameraFacingMode === "environment" ? "user" : "environment";
+
+            cameraSwitchInProgress = true;
+
             reportSecurityEvent(
                 "CAMERA_FLIP",
-                { from: cameraDeviceId || cameraFacingMode },
+                { from: cameraFacingMode, to: nextMode },
                 "info",
             );
-            navigator.mediaDevices
-                .enumerateDevices()
-                .then(function (devices) {
-                    const videoInputs = devices.filter(function (device) {
-                        return device.kind === "videoinput";
-                    });
-                    if (videoInputs.length === 0) {
-                        return;
-                    }
 
-                    // Determine the current index. When a concrete device was
-                    // active use it; otherwise derive from facingMode label.
-                    let currentIndex = -1;
-                    if (cameraDeviceId) {
-                        currentIndex = videoInputs.findIndex(function (device) {
-                            return device.deviceId === cameraDeviceId;
-                        });
-                    }
-                    if (currentIndex === -1) {
-                        currentIndex = videoInputs.findIndex(function (device) {
-                            return (
-                                device.label &&
-                                (cameraFacingMode === "environment"
-                                    ? /back|rear|environment/i.test(
-                                          device.label,
-                                      )
-                                    : /front|user/i.test(device.label))
-                            );
-                        });
-                    }
-                    // Rotate to the next camera in the list.
-                    const nextIndex = (currentIndex + 1) % videoInputs.length;
-                    const nextDevice = videoInputs[nextIndex];
-                    if (!nextDevice || !nextDevice.deviceId) {
-                        return;
-                    }
+            // Stop the previous camera before acquiring the new one, but keep
+            // the live panel visible while the switch completes.
+            stopCameraTracks();
 
-                    stopCamera();
-                    // Flip the facing-mode bookkeeping too so the watermark /
-                    // labels stay consistent with the likely camera.
-                    cameraFacingMode =
-                        cameraFacingMode === "environment"
-                            ? "user"
-                            : "environment";
-                    startStream(cameraFacingMode, nextDevice.deviceId);
-                })
-                .catch(function () {
-                    // If enumeration fails, fall back to a facingMode toggle.
-                    stopCamera();
-                    const nextMode =
-                        cameraFacingMode === "environment"
-                            ? "user"
-                            : "environment";
-                    startStream(nextMode, null);
-                });
+            // facingMode is the primary selection mechanism.
+            cameraDeviceId = null;
+
+            startStream(nextMode, null).finally(function () {
+                cameraSwitchInProgress = false;
+            });
         });
 
     // Interruption handling — pause capture, blur/hide the preview, log event.
@@ -768,73 +1119,309 @@ document.addEventListener("DOMContentLoaded", function () {
     document.addEventListener("keydown", onKeyDown);
 
     // ------------------------------------------------------------------
-    // Canvas watermark — the watermark is BAKED into the captured image.
+    // Active camera identification (used in the baked-in evidence watermark).
+    // Reads the live MediaStreamTrack settings/capabilities instead of a
+    // hardcoded "Web Camera" label.
     // ------------------------------------------------------------------
-    const drawWatermarkedCanvas = (video) => {
-        const width = video.videoWidth || 1280;
-        const height = video.videoHeight || 720;
+    const describeActiveCamera = () => {
+        const track =
+            cameraStream && cameraStream.getVideoTracks
+                ? cameraStream.getVideoTracks()[0]
+                : null;
 
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
+        let facingMode = null;
+        let label = "";
 
-        // 1. Draw the camera frame.
-        ctx.drawImage(video, 0, 0, width, height);
+        if (track) {
+            try {
+                const settings = track.getSettings ? track.getSettings() : null;
+                if (settings && settings.facingMode) {
+                    facingMode = settings.facingMode;
+                }
+            } catch (e) {
+                // Ignore; getSettings may be unavailable on some browsers.
+            }
 
-        // 2. Draw the watermark onto the canvas (part of the image).
-        const lines = [
-            "PUPTracker",
-            "Student ID: " + (currentStudentNumber() || "N/A"),
-            "Captured: " + formatPhTimestamp(),
-        ];
+            if (!facingMode) {
+                try {
+                    const capabilities = track.getCapabilities
+                        ? track.getCapabilities()
+                        : null;
+                    if (
+                        capabilities &&
+                        capabilities.facingMode &&
+                        Array.isArray(capabilities.facingMode) &&
+                        capabilities.facingMode.length === 1
+                    ) {
+                        facingMode = capabilities.facingMode[0];
+                    }
+                } catch (e) {
+                    // Ignore; getCapabilities may be unavailable.
+                }
+            }
 
-        ctx.font = "600 26px Arial, sans-serif";
-        const maxLineWidth = Math.round(width * 0.86);
-        let fontSize = 26;
-        ctx.font = "600 " + fontSize + "px Arial, sans-serif";
-        while (
-            fontSize > 12 &&
-            ctx.measureText(lines[1] + "  " + lines[2]).width > maxLineWidth
-        ) {
-            fontSize -= 1;
-            ctx.font = "600 " + fontSize + "px Arial, sans-serif";
+            label = (track.label || "").trim();
         }
 
-        const padX = 16;
-        const lineHeight = Math.round(fontSize * 1.45);
-        const blockTop = 14;
-        const blockBottom = blockTop + lines.length * lineHeight + 16;
-        const blockLeft = padX;
+        const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(
+            navigator.userAgent || "",
+        );
 
-        // Semi-opaque band behind the watermark for readability.
-        ctx.fillStyle = "rgba(0,0,0,0.55)";
-        ctx.fillRect(0, blockTop - 6, width, blockBottom);
-        ctx.textBaseline = "top";
+        if (facingMode === "environment") {
+            return "Phone Camera (Rear)";
+        }
+        if (facingMode === "user") {
+            return isMobile ? "Phone Camera (Front)" : "Built-in Camera";
+        }
+
+        const lower = label.toLowerCase();
+        if (lower) {
+            if (/webcam|web camera|built-?in|integrated|facetime/.test(lower)) {
+                return "Built-in Camera";
+            }
+            if (/usb|external|hd pro|stream|capture card/.test(lower)) {
+                return "External Camera";
+            }
+            return label;
+        }
+
+        return "Camera (Device information unavailable)";
+    };
+
+    // ------------------------------------------------------------------
+    // Canvas watermark — the watermark is BAKED into the captured image.
+    // ------------------------------------------------------------------
+    const drawWatermarkedCanvas = async (video) => {
+        // Never fall back to stale/default dimensions: a fresh, decoded frame
+        // is required before any pixels are drawn.
+        if (
+            video.readyState < HAVE_CURRENT_DATA ||
+            !video.videoWidth ||
+            !video.videoHeight
+        ) {
+            throw new Error("Camera frame not ready.");
+        }
+
+        const width = video.videoWidth;
+        const height = video.videoHeight;
+
+        const canvas = document.createElement("canvas");
+
+        canvas.width = width;
+        canvas.height = height;
+
+        const ctx = canvas.getContext("2d");
+
+        // ------------------------------------------------------------
+        // 1. Draw original camera frame
+        // ------------------------------------------------------------
+
+        ctx.drawImage(video, 0, 0, width, height);
+
+        // ------------------------------------------------------------
+        // 2. Face detection + privacy blur
+        // ------------------------------------------------------------
+
+        // Strict privacy gate: the face-blur module must be present and able to
+        // detect faces, otherwise capture is blocked (never silently skipped).
+        const faceBlur = await initializePrivacyFaceBlur();
+
+        // The blur function may re-sample the live video when detection needs a
+        // fresh frame, so it always processes the LATEST camera frame. Dimensions
+        // are re-read on each sample so a resolution change is honored.
+        const sampleLatestFrame = () => {
+            const w = video.videoWidth || width;
+            const h = video.videoHeight || height;
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+            }
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        };
+
+        await faceBlur.blurFacesOnCanvas(canvas, sampleLatestFrame);
+
+        // ------------------------------------------------------------
+        // 3. Professional PUPTracker watermark
+        // ------------------------------------------------------------
+
+        const timestamp = formatPhTimestamp();
+
+        // Scale watermark based on image width.
+        const scale = Math.max(0.75, Math.min(1.5, width / 1280));
+
+        const padding = Math.round(18 * scale);
+
+        const headerHeight = Math.round(105 * scale);
+
+        const footerHeight = Math.round(48 * scale);
+
+        // ------------------------------------------------------------
+        // TOP HEADER
+        // ------------------------------------------------------------
+
+        ctx.save();
+
+        ctx.fillStyle = "rgba(0, 0, 0, 0.68)";
+
+        ctx.fillRect(0, 0, width, headerHeight);
+
+        // ------------------------------------------------------------
+        // PUPTracker title
+        // ------------------------------------------------------------
+
         ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+
         ctx.fillStyle = "#ffffff";
-        ctx.shadowColor = "rgba(0,0,0,0.8)";
-        ctx.shadowBlur = 4;
 
-        lines.forEach(function (line, i) {
-            ctx.fillText(line, blockLeft, blockTop + i * lineHeight);
-        });
+        ctx.font = `bold ${Math.round(30 * scale)}px Arial, sans-serif`;
 
-        ctx.shadowBlur = 0;
+        ctx.fillText("PUPTRACKER", padding, Math.round(18 * scale));
+
+        // ------------------------------------------------------------
+        // Organization
+        // ------------------------------------------------------------
+
+        ctx.font = `${Math.round(13 * scale)}px Arial, sans-serif`;
+
+        ctx.fillStyle = "#f5f5f5";
+
+        ctx.fillText(
+            "POLYTECHNIC UNIVERSITY OF THE PHILIPPINES",
+            padding,
+            Math.round(53 * scale),
+        );
+
+        ctx.fillText(
+            "VIOLATION MONITORING SYSTEM",
+            padding,
+            Math.round(72 * scale),
+        );
+
+        // ------------------------------------------------------------
+        // Header divider
+        // ------------------------------------------------------------
+
+        const dividerX = Math.round(width * 0.7);
+
+        ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+
+        ctx.fillRect(
+            dividerX,
+            Math.round(16 * scale),
+            1,
+            headerHeight - Math.round(32 * scale),
+        );
+
+        // ------------------------------------------------------------
+        // Capture information
+        // ------------------------------------------------------------
+
+        const infoX = dividerX + Math.round(22 * scale);
+
+        ctx.font = `${Math.round(13 * scale)}px Arial, sans-serif`;
+
+        ctx.fillStyle = "#ffffff";
+
+        ctx.fillText(`Captured: ${timestamp}`, infoX, Math.round(25 * scale));
+
+        ctx.fillText(
+            `Device: ${describeActiveCamera()}`,
+            infoX,
+            Math.round(49 * scale),
+        );
+
+        ctx.fillText("For Official Use Only", infoX, Math.round(73 * scale));
+
+        ctx.restore();
+
+        // ------------------------------------------------------------
+        // BOTTOM FOOTER
+        // ------------------------------------------------------------
+
+        ctx.save();
+
+        ctx.fillStyle = "rgba(128, 0, 0, 0.88)";
+
+        ctx.fillRect(0, height - footerHeight, width, footerHeight);
+
+        // Left footer
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+
+        ctx.fillStyle = "#ffffff";
+
+        ctx.font = `bold ${Math.round(15 * scale)}px Arial, sans-serif`;
+
+        ctx.fillText(
+            "PUPTRACKER EVIDENCE RECORD",
+            padding,
+            height - footerHeight / 2,
+        );
+
+        // Right footer
+        ctx.textAlign = "right";
+
+        ctx.font = `${Math.round(12 * scale)}px Arial, sans-serif`;
+
+        ctx.fillText(
+            "DISCIPLINE  |  INTEGRITY  |  SERVICE",
+            width - padding,
+            height - footerHeight / 2,
+        );
+
+        ctx.restore();
 
         return canvas;
     };
 
     capturePhotoBtn &&
-        capturePhotoBtn.addEventListener("click", function () {
+        capturePhotoBtn.addEventListener("click", async function () {
             if (!cameraActive || cameraPausedByInterruption) {
                 return; // Capture disabled while inactive/paused.
             }
             if (!cameraPreview) {
                 return;
             }
+            // Prevent overlapping captures (double-click / rapid taps).
+            if (captureInProgress) {
+                return;
+            }
+            captureInProgress = true;
+            cameraDebug("capture requested", {
+                readyState: cameraPreview.readyState,
+                videoWidth: cameraPreview.videoWidth,
+                videoHeight: cameraPreview.videoHeight,
+                paused: cameraPreview.paused,
+            });
+            if (capturePhotoBtn) {
+                capturePhotoBtn.disabled = true;
+            }
 
-            const canvas = drawWatermarkedCanvas(cameraPreview);
+            let canvas;
+            try {
+                // Face blur must succeed before the image can become evidence.
+                canvas = await drawWatermarkedCanvas(cameraPreview);
+            } catch (error) {
+                captureInProgress = false;
+                if (capturePhotoBtn && cameraActive) {
+                    capturePhotoBtn.disabled = false;
+                }
+                reportSecurityEvent(
+                    "CAMERA_ERROR",
+                    { reason: "face blur processing failed" },
+                    "warning",
+                );
+                showAlert(
+                    "error",
+                    "Privacy protection unavailable",
+                    "The face-blur protection could not process this image. The photo was not captured. Please try again.",
+                );
+                return;
+            }
+
+            captureInProgress = false;
 
             // Stop live camera while reviewing the captured photo.
             stopCamera();
@@ -879,6 +1466,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 capturedImageObjectUrl = null;
             }
             capturedImageBlob = null;
+            cameraDebug("retake requested");
             reportSecurityEvent(
                 "CAPTURE_ABANDONED",
                 { stage: "retake" },
@@ -1016,12 +1604,68 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     // ------------------------------------------------------------------
+    // Required form fields
+    // ------------------------------------------------------------------
+    // Elements the student-selection step WRITES to. They are required: if one
+    // is missing, the Blade partial and this script have drifted apart and the
+    // form can no longer populate (or submit) the student correctly.
+    const STUDENT_SELECTION_FIELDS = [
+        "selectedStudentId",
+        "selectedStudentNumber",
+        "studentNumber",
+        "studentName",
+        "studentProgram",
+        "studentYear",
+        "studentSection",
+        "noStudentSelected",
+        "selectedStudentInfo",
+    ];
+
+    /**
+     * Report (once per interaction) any required field the rendered form is
+     * missing.
+     *
+     * This is deliberately LOUD rather than silent: a missing field means the
+     * form is genuinely broken, so the console names every absent id instead of
+     * letting an opaque "Cannot set properties of null" surface somewhere else.
+     */
+    const reportMissingSelectionFields = () => {
+        const missing = STUDENT_SELECTION_FIELDS.filter(
+            (id) => !document.getElementById(id),
+        );
+
+        if (missing.length > 0) {
+            console.error(
+                "[record-violation] Cannot select a student: the violation form is missing required field(s) " +
+                    missing.map((id) => `#${id}`).join(", ") +
+                    ". The Security Blade partial and this script are out of sync.",
+            );
+        }
+
+        return missing;
+    };
+
+    // ------------------------------------------------------------------
     // Reset
     // ------------------------------------------------------------------
     const resetModal = () => {
+        // The modal opens before any student is selected, so this is the first
+        // place a markup/script mismatch would surface. Stop here rather than
+        // half-resetting a form that cannot work.
+        if (reportMissingSelectionFields().length > 0) {
+            return;
+        }
+
         stopCamera();
         document.getElementById("violationForm").reset();
+        violationDescriptionTemplates.clear();
+
+        if (descriptionFieldContainer) {
+            descriptionFieldContainer.innerHTML = "";
+            descriptionFieldContainer.classList.add("d-none");
+        }
         document.getElementById("selectedStudentNumber").value = "";
+        document.getElementById("selectedStudentId").value = "";
         document.getElementById("previewCategory").textContent = "-";
         document.getElementById("previewViolationType").textContent = "-";
         document.getElementById("previewOffenseLevelDisplay").textContent = "-";
@@ -1100,7 +1744,6 @@ document.addEventListener("DOMContentLoaded", function () {
         if (phTimeInterval) {
             clearInterval(phTimeInterval);
         }
-        phTimeInterval = setInterval(setCurrentPhTime, 1000);
     });
 
     modalElement.addEventListener("hidden.bs.modal", function () {
@@ -1113,7 +1756,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     const validateStep = (stepNumber) => {
         if (stepNumber === 1) {
-            if (!document.getElementById("selectedStudentNumber").value) {
+            if (!document.getElementById("selectedStudentId").value) {
                 showAlert(
                     "warning",
                     "Select a student",
@@ -1276,11 +1919,18 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
 
+        // Stop BEFORE half-populating the form if the markup is incomplete.
+        if (reportMissingSelectionFields().length > 0) {
+            return;
+        }
+
+        document.getElementById("selectedStudentId").value = student.user_id;
         document.getElementById("selectedStudentNumber").value =
-            student.student_number;
-        document.getElementById("studentNumber").value = student.student_number;
+            student.student_number || "";
+        document.getElementById("studentNumber").value =
+            student.student_number || "";
         document.getElementById("studentName").value =
-            `${student.last_name}, ${student.first_name}`;
+            studentDisplayName(student);
         document.getElementById("studentProgram").value =
             student.program?.program_name ?? "-";
         document.getElementById("studentYear").value =
@@ -1294,7 +1944,7 @@ document.addEventListener("DOMContentLoaded", function () {
             .classList.remove("d-none");
 
         resultBox.innerHTML = "";
-        searchBox.value = `${student.student_number} - ${student.last_name}, ${student.first_name}`;
+        searchBox.value = `${student.student_number || "No student number"} - ${studentDisplayName(student)}`;
         updateLiveWatermark();
     };
 
@@ -1342,7 +1992,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             ? ' <span class="admin-badge" style="background:#fdecec;color:#8a1c1c;">Inactive account — cannot record</span>'
                             : "";
 
-                        item.innerHTML = `<strong>${student.student_number}</strong>${badge}<br>${student.last_name}, ${student.first_name}`;
+                        item.innerHTML = `<strong>${student.student_number || "No student number"}</strong>${badge}<br>${studentDisplayName(student)}`;
                         item.addEventListener("click", function () {
                             selectStudent(student);
                         });
@@ -1386,7 +2036,17 @@ document.addEventListener("DOMContentLoaded", function () {
                     '<option value="">Select Violation Type</option>';
 
                 types.forEach((type) => {
-                    violationTypeSelect.innerHTML += `<option value="${type.violation_type_id}">${type.violation_type}</option>`;
+                    const option = document.createElement("option");
+
+                    option.value = type.violation_type_id;
+                    option.textContent = type.violation_type;
+
+                    violationDescriptionTemplates.set(
+                        String(type.violation_type_id),
+                        type.violation_description || "",
+                    );
+
+                    violationTypeSelect.appendChild(option);
                 });
 
                 violationTypeSelect.disabled = false;
@@ -1403,10 +2063,18 @@ document.addEventListener("DOMContentLoaded", function () {
     });
 
     violationTypeSelect.addEventListener("change", function () {
-        const studentNumber = document.getElementById(
-            "selectedStudentNumber",
-        ).value;
+        const studentNumber =
+            document.getElementById("selectedStudentId").value;
         const violationTypeId = this.value;
+        const descriptionTemplate =
+            violationDescriptionTemplates.get(String(violationTypeId)) || "";
+
+        renderSmartDescriptionFields(descriptionTemplate);
+
+        if (!violationTypeId) {
+            document.getElementById("description").value = "";
+            return;
+        }
 
         if (!studentNumber || !violationTypeId) {
             return;
@@ -1422,7 +2090,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 ).content,
             },
             body: JSON.stringify({
-                student_number: studentNumber,
+                user_id: studentNumber,
                 violation_type_id: violationTypeId,
             }),
         })
@@ -1459,12 +2127,22 @@ document.addEventListener("DOMContentLoaded", function () {
     // Submit
     // ------------------------------------------------------------------
     saveBtn.addEventListener("click", function () {
-        const studentNumber = document.getElementById(
-            "selectedStudentNumber",
-        ).value;
+        // Ignore a second click while the first request is still in flight.
+        if (saveBtn.disabled) {
+            return;
+        }
+
+        // Refresh violation date/time to the current Philippine time.
+        setCurrentPhTime();
+
+        const studentNumber =
+            document.getElementById("selectedStudentId").value;
         const violationTypeId = document.getElementById("violationType").value;
         const violationDate = document.getElementById("violationDate").value;
         const description = document.getElementById("description").value.trim();
+        const identityConfirmation = document.getElementById(
+            "identityConfirmation",
+        ).checked;
 
         if (
             !studentNumber ||
@@ -1479,12 +2157,28 @@ document.addEventListener("DOMContentLoaded", function () {
             );
             return;
         }
+        if (!identityConfirmation) {
+            showAlert(
+                "warning",
+                "Identity confirmation required",
+                "Please confirm that you have verified the selected student's identity before submitting the violation.",
+            );
+            return;
+        }
 
         const formData = new FormData();
-        formData.append("student_number", studentNumber);
+        formData.append("user_id", studentNumber);
+        formData.append(
+            "student_number",
+            document.getElementById("selectedStudentNumber").value || "",
+        );
         formData.append("violation_type_id", violationTypeId);
         formData.append("violation_date", violationDate);
         formData.append("description", description);
+        formData.append(
+            "identity_confirmation",
+            identityConfirmation ? "1" : "0",
+        );
         // Correlate the submitted evidence to the camera/capture session.
         if (captureSessionId) {
             formData.append("capture_session_id", captureSessionId);
@@ -1503,6 +2197,12 @@ document.addEventListener("DOMContentLoaded", function () {
         });
 
         saveBtn.disabled = true;
+
+        // Show the processing state immediately (no artificial delay) and
+        // keep it until the request settles.
+        const originalSaveLabel = saveBtn.innerHTML;
+        saveBtn.innerHTML =
+            '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Recording Violation...';
 
         fetch(window.ViolationRoutes.store, {
             method: "POST",
@@ -1540,6 +2240,9 @@ document.addEventListener("DOMContentLoaded", function () {
                 showAlert("error", "Submit failed", error.message);
             })
             .finally(() => {
+                // Restore on success AND on validation/server failure so the
+                // officer can correct the form and retry.
+                saveBtn.innerHTML = originalSaveLabel;
                 saveBtn.disabled = false;
             });
     });

@@ -103,6 +103,7 @@ class ViolationRecordingService
             // Build the row first so we can derive the official path + hash.
             $evidence = ViolationEvidence::create([
                 'evidence_code' => $evidenceCode,
+                'access_key' => bin2hex(random_bytes(32)),
                 'capture_session_id' => $captureSessionId,
                 'violation_id' => $violation->violation_id,
                 'disk_path' => $directory . '/' . $filename,
@@ -207,7 +208,7 @@ class ViolationRecordingService
      *
      * @return array<string, mixed>|null
      */
-    public function previewViolationData(string $studentNumber, int $violationTypeId): ?array
+    public function previewViolationData(int $userId, int $violationTypeId): ?array
     {
         $violationType = \App\Models\ViolationType::with('violationCategory')
             ->find($violationTypeId);
@@ -216,16 +217,12 @@ class ViolationRecordingService
             return null;
         }
 
-        $previousCount = Violation::where('student_number', $studentNumber)
-            ->where(function ($query) use ($violationType) {
-                $query->where('violation_type', (string) $violationType->violation_type_id)
-                    ->orWhere('violation_type', $violationType->violation_type);
-            })
-            ->effective()
-            ->count();
-
-        $currentOffenseNumber = $previousCount + 1;
-        $offenseLevel = $this->formatOffenseLevel($currentOffenseNumber);
+        // One centralized calculation: pending reservations count, denied and
+        // deleted rows do not, and identity is always user_id.
+        $offenseLevel = app(OffenseNumberService::class)->nextOffenseLevel(
+            $userId,
+            (int) $violationType->violation_type_id
+        );
 
         $sanction = DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
             ->where('offense_level', $offenseLevel)
@@ -242,30 +239,12 @@ class ViolationRecordingService
 
     /**
      * "1st Offense", "2nd Offense", ... for an offense count.
+     *
+     * Delegates to the single centralized formatter so every module agrees.
      */
     public function formatOffenseLevel(int $count): string
     {
-        if ($count === 1) {
-            return '1st Offense';
-        }
-
-        if ($count === 2) {
-            return '2nd Offense';
-        }
-
-        if ($count === 3) {
-            return '3rd Offense';
-        }
-
-        $suffix = match (true) {
-            $count % 100 >= 11 && $count % 100 <= 13 => 'th',
-            $count % 10 === 1 => 'st',
-            $count % 10 === 2 => 'nd',
-            $count % 10 === 3 => 'rd',
-            default => 'th',
-        };
-
-        return "{$count}{$suffix} Offense";
+        return app(OffenseNumberService::class)->formatOffenseLevel($count);
     }
 
     /** Current Philippine Standard Time (Asia/Manila). */
@@ -374,7 +353,11 @@ class ViolationRecordingService
             ->get();
 
         return $violations
-            ->groupBy('student_number')
+            // One row per student account. Grouping by the optional student
+            // number would merge every student whose number is NULL/empty.
+            ->groupBy(fn (Violation $violation) => $violation->user_id
+                ? 'user:' . $violation->user_id
+                : 'number:' . $violation->student_number)
             ->map(function ($studentViolations) {
                 $firstViolation = $studentViolations->first();
                 $student = $firstViolation?->student;

@@ -13,17 +13,15 @@
         </small>
     </div>
 
-    <button
-        type="button"
-        class="admin-btn admin-btn-primary"
-        data-bs-toggle="modal"
-        data-bs-target="#addViolationModal">
-
-        <i class="bi bi-plus-circle me-1"></i>
-
-        Record Violation
-
-    </button>
+    <div class="d-flex flex-wrap gap-2">
+        <button
+            type="button"
+            class="admin-btn admin-btn-primary"
+            data-bs-toggle="modal"
+            data-bs-target="#addViolationModal">
+            <i class="bi bi-plus-circle me-1"></i> Record Violation
+        </button>
+    </div>
 
 </div>
 <form
@@ -297,7 +295,7 @@
                         <button
                             type="button"
                             class="admin-btn admin-btn-view admin-btn-sm viewStudent"
-                            data-student="{{ $student->student_number }}"
+                            data-user-id="{{ $student->user_id }}"
                             aria-label="View {{ $student->last_name }}, {{ $student->first_name }}'s violation record">
                             <i class="bi bi-eye me-1"></i>
                             View Record

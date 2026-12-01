@@ -50,14 +50,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
-        <div class="card border-0 shadow-sm h-100">
-            <div class="card-body text-center py-3">
-                <div class="stat-label text-muted text-uppercase">Major Violations</div>
-                <div class="stat-value text-maroon">{{ $majorViolations ?? 0 }}</div>
-            </div>
-        </div>
-    </div>
+
     <div class="col-6 col-md-3">
         <div class="card border-0 shadow-sm h-100">
             <div class="card-body text-center py-3">
@@ -218,8 +211,7 @@
             </td>
 
             <td>
-                {{ $violation->violation_type }}
-            </td>
+{{ $violation->violation_type_display }}            </td>
 
             <td>
                 {{ $violation->description }}

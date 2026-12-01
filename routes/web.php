@@ -38,6 +38,7 @@ use App\Http\Controllers\Admin\ViolationTypeController;
 
 // Security Controllers
 use App\Http\Controllers\Security\SecurityDashboardController;
+use Illuminate\Http\Request;
 /*
 
 
@@ -45,6 +46,7 @@ use App\Http\Controllers\Security\SecurityDashboardController;
 | Landing Page
 |--------------------------------------------------------------------------
 */
+use App\Http\Controllers\Auth\SessionActivityController;
 
 Route::get('/', function () {
     return view('landing');
@@ -98,6 +100,12 @@ Route::post('/student/idp/link', [StudentIdpLoginController::class, 'linkAccount
 Route::post('/logout', [LoginController::class, 'logout'])
     ->name('logout');
 
+Route::get('/csrf-token', function (Illuminate\Http\Request $request) {
+    return response()->json([
+        'token' => csrf_token(),
+    ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+})->name('csrf.token');
+
 Route::get('/admin/login', [AdminLoginController::class, 'showLoginForm'])
     ->middleware('guest:admin')
     ->name('admin.login');
@@ -149,6 +157,17 @@ Route::post('/security/logout', [SecurityLoginController::class, 'logout'])
     ->middleware('auth:security')
     ->name('security.logout');
 
+// Dedicated OSS Staff login URL. It reuses the existing shared authentication
+// controller and MFA flow, while keeping the OSS Staff portal URL separate.
+Route::get('/oss/login', [SecurityLoginController::class, 'showOssStaffLoginForm'])
+    ->middleware('guest:admin')
+    ->name('oss.login');
+
+Route::post('/oss/login', [SecurityLoginController::class, 'login'])
+    ->middleware('guest:admin')
+    ->middleware('throttle:5,1')
+    ->name('oss.login.post');
+
 Route::get('/mfa/verify', [MfaController::class, 'show'])
     ->name('mfa.verify.show');
 
@@ -162,6 +181,26 @@ Route::post('/mfa/resend', [MfaController::class, 'resend'])
 
 Route::post('/mfa/cancel', [MfaController::class, 'cancel'])
     ->name('mfa.verify.cancel');
+
+/*
+|--------------------------------------------------------------------------
+| Session Activity
+|--------------------------------------------------------------------------
+|
+| This endpoint refreshes the inactivity timer when an authenticated
+| user explicitly interacts with the system.
+|
+| IMPORTANT:
+| Do NOT attach `session.inactivity` to this route.
+|
+| The controller itself checks whether the session has already expired.
+| Keeping the timeout middleware off this endpoint allows it to return
+| a clean JSON 440 response instead of redirecting through the middleware.
+|
+*/
+Route::post('/session/activity', [SessionActivityController::class, 'touch'])
+    ->middleware('auth:admin,security,student')
+    ->name('session.activity');
 
 // Proper password reset flow (see SECURITY MODULE requirements):
 //   1. Forgot Password? -> email only (no security questions)
@@ -182,12 +221,9 @@ Route::get('/password/reset/{guard}/{token}', [ForgotPasswordController::class, 
     ->whereIn('guard', ['student', 'admin', 'security'])
     ->name('password.reset.form');
 
-// OTP step for privileged (admin/security) password resets.
-// The in-app lock caps verification attempts at 5; the network throttle is a
-// looser backstop so a user with a couple of typos isn't blocked by IP.
 Route::post('/password/reset/{guard}/otp', [ForgotPasswordController::class, 'verifyOtp'])
-    ->whereIn('guard', ['student', 'admin', 'security'])
-    ->middleware('throttle:10,15')
+    ->whereIn('guard', ['admin', 'security'])
+    ->middleware('throttle:10,10')
     ->name('password.reset.otp');
 
 Route::post('/password/reset/{guard}', [ForgotPasswordController::class, 'reset'])
@@ -271,17 +307,36 @@ Route::middleware(['auth:student', 'student.profile.complete', 'session.inactivi
         Route::get('/record', [StudentRecordController::class, 'index'])
             ->name('student.record');
 
+        Route::post('/violations/{violation}/deletion-request', [StudentRecordController::class, 'requestDeletion'])
+            ->whereNumber('violation')
+            ->name('student.violations.deletion-request');
+
+        Route::post(
+    '/violations/{violation}/correction-request',
+    [StudentRecordController::class, 'requestCorrection']
+)
+    ->whereNumber('violation')
+    ->name('student.violations.correction-request');
+
+        Route::get(
+    '/violations/{violation}/correction-options',
+    [StudentRecordController::class, 'correctionOptions']
+)
+    ->whereNumber('violation')
+    ->name('student.violations.correction-options');
+
         Route::post('/request-sanction', [StudentRecordController::class, 'requestSanction'])
             ->name('student.request-sanction');
 
         Route::post('/submit-proof', [StudentRecordController::class, 'submitProof'])
             ->name('student.submit-proof');
 
-        Route::get('/sanction-records/{studentSanctionRecord}/proof', [StudentRecordController::class, 'downloadProof'])
-            ->name('student.proof.download');
+Route::get(
+    '/sanction-records/{studentSanctionRecord:proof_access_key}/proof',
+    [StudentRecordController::class, 'downloadProof']
+)->name('student.proof.download');
 
-        Route::get('/violations/evidence/{evidence}', [StudentRecordController::class, 'downloadEvidence'])
-            ->name('student.violations.evidence');
+Route::get('/violations/evidence/{evidence:access_key}', [StudentRecordController::class, 'downloadEvidence'])            ->name('student.violations.evidence');
 
         Route::get('/notifications', [NotificationController::class, 'index'])
             ->name('student.notifications');
@@ -308,7 +363,7 @@ Route::middleware(['auth:student', 'student.profile.complete', 'session.inactivi
 |--------------------------------------------------------------------------
 */
 
-Route::middleware(['auth:admin', 'session.inactivity'])
+Route::middleware(['auth:admin', 'admin.module', 'session.inactivity'])
     ->prefix('admin')
     ->group(function () {
 
@@ -337,11 +392,6 @@ Route::middleware(['auth:admin', 'session.inactivity'])
             [ViolationController::class, 'update']
         )->name('admin.violations.update');
 
-        Route::delete(
-            '/violations/{violation}',
-            [ViolationController::class, 'destroy']
-        )->name('admin.violations.destroy');
-
         Route::resource(
             'violation-types',
             ViolationTypeController::class,
@@ -362,6 +412,26 @@ Route::middleware(['auth:admin', 'session.inactivity'])
                 'as' => 'admin'
             ]
         )->except(['create', 'edit']);
+
+        Route::get(
+    '/violation-correction-requests',
+    [App\Http\Controllers\Admin\ViolationCorrectionRequestController::class, 'index']
+)->name('violation-correction-requests');
+
+Route::post(
+    '/violation-correction-requests/{correctionRequest}/approve',
+    [App\Http\Controllers\Admin\ViolationCorrectionRequestController::class, 'approve']
+)->whereNumber('correctionRequest')
+ ->name('violation-correction-requests.approve');
+
+Route::get('/violation-change-requests/{correctionRequest}/evidence/{fileIndex}', [App\Http\Controllers\Admin\ViolationCorrectionRequestController::class, 'downloadDeletionEvidence'])
+    ->whereNumber('correctionRequest')->whereNumber('fileIndex')->name('violation-change-requests.evidence');
+
+Route::post(
+    '/violation-correction-requests/{correctionRequest}/reject',
+    [App\Http\Controllers\Admin\ViolationCorrectionRequestController::class, 'reject']
+)->whereNumber('correctionRequest')
+ ->name('violation-correction-requests.reject');
         /*
         |--------------------------------------------------------------------------
         | Students
@@ -374,22 +444,30 @@ Route::middleware(['auth:admin', 'session.inactivity'])
         Route::post('/students', [StudentController::class, 'store'])
             ->name('admin.students.store');
 
+
         Route::get('/students/{student_number}/edit', [StudentController::class, 'edit'])
             ->name('admin.students.edit');
 
-        Route::put('/students/{student_number}', [StudentController::class, 'update'])
-            ->name('admin.students.update');
+        Route::put('/students/{user_id}', [StudentController::class, 'update'])
+    ->whereNumber('user_id')
+    ->name('admin.students.update');
 
-        Route::delete('/students/{student_number}', [StudentController::class, 'destroy'])
-            ->name('admin.students.destroy');
+Route::delete('/students/{user_id}', [StudentController::class, 'destroy'])
+    ->whereNumber('user_id')
+    ->name('admin.students.destroy');
 
         Route::get('/students/{student_number}', [StudentController::class, 'show'])
             ->name('admin.students.show');
 
-        Route::post('/students/{student_number}/link-idp', [StudentController::class, 'linkIdpAccount'])
+        // IDP management is keyed by the immutable account id, so a student
+        // whose student_number has not been assigned can still be linked or
+        // unlinked. The controller re-verifies the account is a STUDENT.
+        Route::post('/students/{user_id}/link-idp', [StudentController::class, 'linkIdpAccount'])
+            ->whereNumber('user_id')
             ->name('admin.students.link-idp');
 
-        Route::post('/students/{student_number}/unlink-idp', [StudentController::class, 'unlinkIdpAccount'])
+        Route::post('/students/{user_id}/unlink-idp', [StudentController::class, 'unlinkIdpAccount'])
+            ->whereNumber('user_id')
             ->name('admin.students.unlink-idp');
 
         Route::post('/users/admins', [StudentController::class, 'storeAdmin'])
@@ -461,7 +539,7 @@ Route::middleware(['auth:admin', 'session.inactivity'])
         Route::post('/violations/deny/{violation}', [ViolationController::class, 'denyViolation'])
             ->name('admin.violations.deny');
 
-        Route::get('/violations/evidence/{evidence}', [ViolationController::class, 'downloadEvidence'])
+Route::get('/violations/evidence/{evidence:access_key}', [ViolationController::class, 'downloadEvidence'])
             ->name('admin.violations.evidence');
 
         Route::get('/violations/evidence/{evidence}/events', [ViolationController::class, 'evidenceEvents'])
@@ -493,23 +571,26 @@ Route::middleware(['auth:admin', 'session.inactivity'])
         Route::post('/sanctions/records/{studentSanctionRecord}/service-assignment', [SanctionController::class, 'updateServiceAssignment'])
             ->name('admin.sanctions.records.update-service-assignment');
 
-        Route::get('/sanctions/records/{studentSanctionRecord}/proof', [SanctionController::class, 'downloadProof'])
-            ->name('admin.sanctions.proof.download');
+Route::get(
+    '/sanctions/records/{studentSanctionRecord:proof_access_key}/proof',
+    [SanctionController::class, 'downloadProof']
+)->name('admin.sanctions.proof.download');
 
         Route::get(
             '/violations/student/{student_number}',
             [ViolationController::class, 'show']
         )->name('admin.violations.studentHistory');
 
-        /*
-        |--------------------------------------------------------------------------
-        | IMPORTANT
-        | Keep this LAST because it catches ANY value after /violations/
-        |--------------------------------------------------------------------------
-        */
 
-        Route::get('/violations/{student_number}', [ViolationController::class, 'show'])
-            ->name('admin.violations.show');
+/*
+|--------------------------------------------------------------------------
+| Student Violation History — Keep LAST
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/violations/{student_number}', [ViolationController::class, 'show'])
+    ->name('admin.violations.show');
+
 
         /*
         |--------------------------------------------------------------------------
@@ -856,7 +937,11 @@ Route::middleware(['auth:security,admin', 'security.operational', 'session.inact
         Route::get('/violations/submitted', [App\Http\Controllers\Security\StudentViolationController::class, 'submitted'])
             ->name('security.violations.submitted');
 
-        Route::get('/violations/student/{student_number}', [App\Http\Controllers\Security\StudentViolationController::class, 'show'])
+        // The student record is addressed by the internal account id (the key
+        // Admin uses). A student number is optional display data and may be
+        // NULL, so it must never be the route key.
+        Route::get('/violations/student/{user_id}', [App\Http\Controllers\Security\StudentViolationController::class, 'show'])
+            ->whereNumber('user_id')
             ->name('security.violations.show');
 
         Route::post('/violations/store', [App\Http\Controllers\Security\StudentViolationController::class, 'store'])
@@ -872,8 +957,8 @@ Route::middleware(['auth:security,admin', 'security.operational', 'session.inact
         Route::post('/violations/preview', [App\Http\Controllers\Security\StudentViolationController::class, 'previewViolation'])
             ->name('security.violations.preview');
 
-        Route::get('/violations/evidence/{evidence}', [App\Http\Controllers\Security\StudentViolationController::class, 'downloadEvidence'])
-            ->name('security.violations.evidence');
+        Route::get('/violations/evidence/{evidence:access_key}', [App\Http\Controllers\Security\StudentViolationController::class, 'downloadEvidence'])
+    ->name('security.violations.evidence');
 
         Route::post('/evidence/security-event', [App\Http\Controllers\Security\StudentViolationController::class, 'logSecurityEvent'])
             ->name('security.violations.evidence-security-event');
@@ -958,7 +1043,9 @@ Route::middleware(['auth:admin', 'oss.staff', 'session.inactivity'])
         Route::get('/violations/submitted', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'submitted'])
             ->name('violations.submitted');
 
-        Route::get('/violations/student/{student_number}', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'show'])
+        // Addressed by the internal account id, matching Admin and Security.
+        Route::get('/violations/student/{user_id}', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'show'])
+            ->whereNumber('user_id')
             ->name('violations.show');
 
         Route::post('/violations/store', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'store'])
@@ -974,7 +1061,7 @@ Route::middleware(['auth:admin', 'oss.staff', 'session.inactivity'])
         Route::post('/violations/preview', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'previewViolation'])
             ->name('violations.preview');
 
-        Route::get('/violations/evidence/{evidence}', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'downloadEvidence'])
+       Route::get('/violations/evidence/{evidence:access_key}', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'downloadEvidence'])
             ->name('violations.evidence');
 
         Route::post('/evidence/security-event', [App\Http\Controllers\OssStaff\StudentViolationController::class, 'logSecurityEvent'])
@@ -1014,10 +1101,14 @@ Route::middleware(['auth:admin', 'oss.staff', 'session.inactivity'])
         Route::get('/profile', [App\Http\Controllers\OssStaff\OssStaffProfileController::class, 'index'])
             ->name('profile');
 
+            Route::post(
+    '/session/activity',
+    [SessionActivityController::class, 'touch']
+)->name('session.activity');
+
     });
 
 // TEMPORARY DEBUG ROUTE - DELETE AFTER USE
 // Route::get('/debug/reset-admin-password', [App\Http\Controllers\Admin\DebugPasswordResetController::class, 'resetAdminPassword'])
 //     ->withoutMiddleware(['web'])
 //     ->name('debug.reset-admin-password');
-

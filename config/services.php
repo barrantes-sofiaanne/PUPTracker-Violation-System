@@ -87,9 +87,10 @@ return [
         'admin_timeout' => (int) env('IDP_ADMIN_TIMEOUT', env('IDP_TIMEOUT', 15)),
         // Server-side token revocation endpoint relative to base_url.
         'logout_path' => env('IDP_LOGOUT_PATH', '/auth/logout'),
-        // Front-channel (browser) IDP logout URL that clears the IDP SSO session
-        // cookie. Optional: set IDP_LOGOUT_URL (e.g. https://.../logout). If
-        // empty, the controller derives it from base_url by stripping /api/v1.
+        // Exact post-logout URL registered under the IDP client's "Logout URLs".
+        // For PUPTracker production this should be https://puptvs.com/student/login.
+        // The controller only accepts this URL (or its own student login route)
+        // as the destination from the IDP's 302 response.
         'logout_url' => env('IDP_LOGOUT_URL', ''),
     ],
 

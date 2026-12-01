@@ -45,7 +45,19 @@ document.addEventListener("DOMContentLoaded", function () {
                 },
             );
 
-            const result = await response.json();
+            const responseText = await response.text();
+
+            let result;
+
+            try {
+                result = JSON.parse(responseText);
+            } catch {
+                result = {
+                    message:
+                        responseText ||
+                        "The server returned an empty response.",
+                };
+            }
 
             if (!response.ok) {
                 throw result;
@@ -64,8 +76,6 @@ document.addEventListener("DOMContentLoaded", function () {
                 result.violation_description || "";
             document.getElementById("resolution_number").value =
                 result.resolution_number || "";
-            document.getElementById("severity_level").value =
-                result.severity_level || "1";
             document.getElementById("violationTypeModalLabel").textContent =
                 "Edit Violation Type";
 
@@ -174,8 +184,6 @@ async function saveViolationType() {
 
         violation_description: document.getElementById("violation_description")
             .value,
-
-        severity_level: document.getElementById("severity_level").value,
     };
 
     let url = window.ViolationRoutes.typeStore;
