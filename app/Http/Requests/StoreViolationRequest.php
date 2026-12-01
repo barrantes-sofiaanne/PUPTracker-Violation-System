@@ -88,7 +88,31 @@ class StoreViolationRequest extends FormRequest
             // Manual evidence uploads are PDF-only. Camera-captured photos
             // remain valid JPG/PNG evidence and are identified by capture_methods.
             foreach ($this->file('evidence', []) as $index => $file) {
+                // A failed PHP upload can leave an UploadedFile with an empty
+                // or unreadable temporary path. Check validity before inspecting it.
+                if (! $file instanceof \Illuminate\Http\UploadedFile || ! $file->isValid()) {
+                    $validator->errors()->add(
+                        "evidence.$index",
+                        'This evidence file could not be uploaded. Please select it again and retry.'
+                    );
+
+                    continue;
+                }
+
+                // Camera-captured JPG/PNG files remain allowed. Manually selected
+                // documents must be PDFs.
                 if ($this->input("capture_methods.$index") !== 'camera') {
+                    $path = $file->getRealPath();
+
+                    if (! is_string($path) || $path === '' || ! is_file($path) || ! is_readable($path)) {
+                        $validator->errors()->add(
+                            "evidence.$index",
+                            'The uploaded evidence file is unavailable. Please select it again.'
+                        );
+
+                        continue;
+                    }
+
                     $extension = strtolower($file->getClientOriginalExtension());
                     $mimeType = $file->getMimeType();
 
