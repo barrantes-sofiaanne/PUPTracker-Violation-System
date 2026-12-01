@@ -842,12 +842,13 @@ public function searchStudents(Request $request)
             return response()->json([]);
         }
 
-        $types = ViolationType::where('violation_category_id', $categoryId)
-            ->orderBy('violation_type')
-            ->get([
-                'violation_type_id',
-                'violation_type',
-            ]);
+$types = ViolationType::where('violation_category_id', $categoryId)
+    ->orderBy('violation_type')
+    ->get([
+        'violation_type_id',
+        'violation_type',
+        'violation_description',
+    ]);
 
         return response()->json($types);
     }

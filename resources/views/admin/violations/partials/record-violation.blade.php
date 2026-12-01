@@ -577,11 +577,15 @@ background: #800000 !important;
 
                 @csrf
 
-                <input type="hidden" id="selectedStudentId" name="user_id">
                 <input
                     type="hidden"
                     id="selectedStudentNumber"
                     name="student_number">
+                    <input
+    type="hidden"
+    id="selectedStudentId"
+    name="student_id"
+/>
 
                 <div class="modal-body">
 
@@ -952,6 +956,7 @@ background: #800000 !important;
                     id="violationDate"
                     name="violation_date"
                     class="form-control"
+                    value="{{ now()->format('Y-m-d\TH:i') }}"
                     required>
 
             </div>
@@ -989,7 +994,9 @@ background: #800000 !important;
 
                 </label>
 
-                <textarea
+                <div id="smartDescriptionFields" class="d-none mb-3"></div>
+
+                                <textarea
                     id="description"
                     name="description"
                     rows="6"

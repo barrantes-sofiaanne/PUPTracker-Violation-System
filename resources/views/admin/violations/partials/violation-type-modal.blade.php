@@ -93,7 +93,13 @@
             id="violation_description"
             name="violation_description"
             rows="4"
-            placeholder="Enter description (optional)"></textarea>
+            placeholder="Example: The student was observed with {hair_color} hair, which does not comply with the grooming guidelines."></textarea>
+
+        <small class="form-text text-muted">
+            For Prohibited Clothing, use placeholders in curly braces to collect incident details.
+            Example: {hair_color}, {uniform_item}, {observed_item}, or {details}.
+            Staff will enter these details and generate an editable suggested description.
+        </small>
 
         <div
             class="invalid-feedback"
@@ -101,8 +107,10 @@
         </div>
     </div>
 
-    <!-- Resolution Number -->
-    <div class="mb-3">
+<!-- Resolution Number -->
+<div class="row g-3">
+
+    <div class="col-12">
 
         <label
             for="resolution_number"
@@ -120,6 +128,8 @@
             placeholder="Example: Board Resolution No. 2024-001">
 
     </div>
+
+</div>
 
 </div>
 
