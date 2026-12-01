@@ -27,15 +27,9 @@ class StoreViolationRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'user_id' => [
-                'required',
-                'integer',
-                'exists:users_tbl,user_id',
-            ],
             'student_number' => [
-                'nullable',
-                'string',
-                'max:50',
+                'required',
+                'exists:users_tbl,student_number',
             ],
             'violation_type_id' => [
                 'required',
@@ -91,33 +85,60 @@ class StoreViolationRequest extends FormRequest
     public function withValidator(Validator $validator): void
     {
         $validator->after(function (Validator $validator): void {
-            $userId = $this->input('user_id');
+            // Manual evidence uploads are PDF-only. Camera-captured photos
+            // remain valid JPG/PNG evidence and are identified by capture_methods.
+            foreach ($this->file('evidence', []) as $index => $file) {
+                if ($this->input("capture_methods.$index") !== 'camera') {
+                    $extension = strtolower($file->getClientOriginalExtension());
+                    $mimeType = $file->getMimeType();
 
-            if (! is_numeric($userId) || $validator->errors()->has('user_id')) {
+                    if ($extension !== 'pdf' || $mimeType !== 'application/pdf') {
+                        $validator->errors()->add(
+                            "evidence.$index",
+                            'Only PDF documents may be selected in the document upload field.'
+                        );
+                    }
+                }
+            }
+
+            $studentNumber = $this->input('student_number');
+
+            if (! is_string($studentNumber) || trim($studentNumber) === '') {
+                // The `required` rule already reports this.
                 return;
             }
 
-            $student = User::query()->find((int) $userId);
+            // Already failed the existence check -> no account to inspect.
+            if ($validator->errors()->has('student_number')) {
+                return;
+            }
 
+            $student = User::query()
+                ->where('student_number', $studentNumber)
+                ->first();
+
+            // Defensive: the exists rule passed but the row is gone (race).
             if (! $student) {
-                $validator->errors()->add('user_id', 'The selected student account does not exist.');
+                $validator->errors()->add('student_number', 'The selected student does not exist.');
+
                 return;
             }
 
             if (! $student->isActiveAccount()) {
                 $validator->errors()->add(
-                    'user_id',
+                    'student_number',
                     'Violation cannot be recorded because this student account is inactive.'
                 );
             }
+
         });
     }
 
     public function messages(): array
     {
         return [
-            'user_id.required' => 'Please select a student account.',
-            'user_id.exists' => 'The selected student account does not exist.',
+            'student_number.required' => 'A student number is required.',
+            'student_number.exists' => 'The selected student does not exist.',
             'violation_type_id.required' => 'A violation type is required.',
             'violation_type_id.exists' => 'The selected violation type is invalid.',
             'violation_date.required' => 'The violation date and time is required.',

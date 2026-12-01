@@ -17,6 +17,14 @@ document.addEventListener("DOMContentLoaded", function () {
                 event.preventDefault();
                 form.dataset.logoutSubmitting = "1";
 
+                // Show an accessible full-screen loading state immediately.
+                // This is especially useful for Student IDP logout.
+                const isStudentLogout =
+                    new URL(form.action, window.location.origin).pathname ===
+                    "/logout";
+
+                showLogoutLoadingScreen(isStudentLogout);
+
                 const submitButton = form.querySelector(
                     'button[type="submit"]',
                 );
@@ -84,12 +92,106 @@ document.addEventListener("DOMContentLoaded", function () {
                         submitButton.disabled = false;
                     }
 
-                    /*
-                     * Do NOT submit the potentially stale token here.
-                     * Reload the page so Laravel can render a fresh token.
-                     */
+                    // Do NOT submit the potentially stale token.
+                    // Reload the page so Laravel can render a fresh token.
                     window.location.reload();
                 }
             });
         });
 });
+
+function showLogoutLoadingScreen(isStudentLogout = false) {
+    if (document.getElementById("puptrackerLogoutLoading")) {
+        return;
+    }
+
+    if (!document.getElementById("puptrackerLogoutLoadingStyles")) {
+        const style = document.createElement("style");
+        style.id = "puptrackerLogoutLoadingStyles";
+
+        style.textContent = `
+            #puptrackerLogoutLoading {
+                position: fixed;
+                inset: 0;
+                z-index: 20000;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 24px;
+                background: rgba(20, 17, 19, .78);
+                backdrop-filter: blur(5px);
+                -webkit-backdrop-filter: blur(5px);
+            }
+
+            #puptrackerLogoutLoading .logout-loading-card {
+                width: min(100%, 390px);
+                padding: 34px 28px;
+                border-radius: 18px;
+                background: #fff;
+                color: #292329;
+                text-align: center;
+                box-shadow: 0 18px 55px rgba(0, 0, 0, .25);
+            }
+
+            #puptrackerLogoutLoading .logout-loading-spinner {
+                width: 48px;
+                height: 48px;
+                margin: 0 auto 18px;
+                border: 4px solid #eadde2;
+                border-top-color: #800000;
+                border-radius: 50%;
+                animation: puptrackerLogoutSpin .8s linear infinite;
+            }
+
+            #puptrackerLogoutLoading h2 {
+                margin: 0 0 8px;
+                font-size: 1.15rem;
+                font-weight: 700;
+            }
+
+            #puptrackerLogoutLoading p {
+                margin: 0;
+                color: #716970;
+                font-size: .92rem;
+                line-height: 1.5;
+            }
+
+            @keyframes puptrackerLogoutSpin {
+                to {
+                    transform: rotate(360deg);
+                }
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+                #puptrackerLogoutLoading .logout-loading-spinner {
+                    animation-duration: 1.8s;
+                }
+            }
+        `;
+
+        document.head.appendChild(style);
+    }
+
+    const overlay = document.createElement("div");
+    overlay.id = "puptrackerLogoutLoading";
+    overlay.setAttribute("role", "status");
+    overlay.setAttribute("aria-live", "polite");
+
+    const heading = isStudentLogout
+        ? "Signing out of PUPTracker and PUP IDP..."
+        : "Logging out...";
+
+    const message = isStudentLogout
+        ? "Please wait while we securely end your PUPTracker and university account sessions."
+        : "Please wait while we securely end your PUPTracker session.";
+
+    overlay.innerHTML = `
+        <div class="logout-loading-card">
+            <div class="logout-loading-spinner" aria-hidden="true"></div>
+            <h2>${heading}</h2>
+            <p>${message}</p>
+        </div>
+    `;
+
+    document.body.appendChild(overlay);
+}
