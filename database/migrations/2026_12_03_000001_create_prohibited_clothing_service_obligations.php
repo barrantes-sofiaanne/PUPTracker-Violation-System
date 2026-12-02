@@ -81,7 +81,8 @@ return new class extends Migration
                 $table->bigIncrements('event_id');
                 $table->unsignedBigInteger('violation_id')->unique();
                 $table->unsignedBigInteger('user_id')->index();
-                $table->unsignedBigInteger('obligation_id')->index();
+                $table->unsignedBigInteger('obligation_id');
+$table->index('obligation_id', 'pcs_evt_obligation_idx');
                 $table->unsignedInteger('offense_number');
                 $table->unsignedInteger('hours_added');
                 $table->unsignedInteger('balance_after');
@@ -92,7 +93,8 @@ return new class extends Migration
         if (! Schema::hasTable('prohibited_clothing_service_obligation_events')) {
             Schema::create('prohibited_clothing_service_obligation_events', function (Blueprint $table): void {
                 $table->bigIncrements('event_id');
-                $table->unsignedBigInteger('obligation_id')->index();
+                $table->unsignedBigInteger('obligation_id');
+$table->index('obligation_id', 'pcs_evt_obligation_idx');
                 $table->unsignedBigInteger('user_id')->index();
                 $table->string('event_type', 32);
                 $table->unsignedInteger('hours')->default(0);
