@@ -318,10 +318,8 @@ $students = User::with([
                 ->processEffectiveViolation($lockedViolation);
             $confirmed = true;
 
-            // Confirming keeps the row's chronological position. Recompute the
-            // affected student/type sequence (nothing else is touched) so
-            // every module reads the same derived labels.
-            $this->recalculateOffenseSequence($lockedViolation);
+            // Offense labels are derived from effective violations when read;
+            // confirming this row makes it part of that sequence.
 
             $this->notifyViolationOutcome($lockedViolation, 'confirmed');
 
@@ -522,7 +520,7 @@ $students = User::with([
         }
     }
 
-public function show(Request $request, string $student_number)
+public function show(Request $request, int $user_id)
 {
     $student = User::with([
         'studentInfo.program',
@@ -530,14 +528,14 @@ public function show(Request $request, string $student_number)
         'studentInfo.section',
         'studentInfo.studentStatus',
     ])
-    ->where('student_number', $student_number)
+    ->where('user_id', $user_id)
     ->firstOrFail();
 
     $allViolations = Violation::with([
         'violationType.violationCategory',
         'recorder.adminInfo'
     ])
-    ->where('student_number', $student_number)
+    ->where('student_number', $user_id)
     ->effective()
     ->latest('violation_date')
     ->get();
@@ -548,7 +546,7 @@ $individualViolations = Violation::with([
     'recordingSecurity.securityInfo',
     'recordingSecurity.securityProfile',
 ])
-    ->where('student_number', $student_number)
+    ->where('student_number', $user_id)
     ->effective()
     ->latest('violation_date')
     ->paginate(10)
@@ -563,7 +561,7 @@ $individualViolations = Violation::with([
         ) === 0)
         ->count();
 
-    $sanctionRecords = StudentSanctionRecord::where('student_number', $student_number)->get();
+    $sanctionRecords = StudentSanctionRecord::where('student_number', $user_id)->get();
 
     $outstandingSanctions = $sanctionRecords
         ->filter(fn ($r) => strcasecmp((string) $r->status, 'Completed') !== 0)

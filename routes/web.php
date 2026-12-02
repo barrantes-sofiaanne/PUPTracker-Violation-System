@@ -576,10 +576,11 @@ Route::get(
     [SanctionController::class, 'downloadProof']
 )->name('admin.sanctions.proof.download');
 
-        Route::get(
-            '/violations/student/{student_number}',
-            [ViolationController::class, 'show']
-        )->name('admin.violations.studentHistory');
+Route::get(
+    '/violations/student/{user_id}',
+    [ViolationController::class, 'show']
+)->whereNumber('user_id')
+ ->name('admin.violations.studentHistory');
 
 
 /*
