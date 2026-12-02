@@ -473,106 +473,146 @@ return \App\Support\Responses::unexpectedError();
      * audit. Same-day resubmission after rejection is allowed (the denied row
      * does not count as an effective violation).
      */
-    public function resubmitViolation(Request $request, int $violationId)
-    {
-        $ossStaff = $this->ossStaffUser();
-        if (! $ossStaff) {
-            return response()->json(['message' => 'Unauthenticated.'], 401);
-        }
 
-        $original = Violation::query()->find($violationId);
+public function resubmitViolation(Request $request, int $violationId)
+{
+    $ossStaff = $this->ossStaffUser();
 
-        if (! $original) {
-            return back()->withErrors(['violation' => 'Violation not found.']);
-        }
+    if (! $ossStaff) {
+        return response()->json([
+            'message' => 'Unauthenticated.'
+        ], 401);
+    }
 
-        if (strtolower((string) $original->status) !== Violation::STATUS_DENIED) {
-            return back()->withErrors(['violation' => 'Only a rejected violation can be resubmitted.']);
-        }
+    $original = Violation::query()->find($violationId);
 
-        if (! $this->recorderMatches($original)) {
-            abort(403);
-        }
-
-        $validated = $request->validate([
-            'violation_date' => ['required', 'date'],
-            'description' => ['required', 'string', 'max:1000'],
-            'evidence' => ['nullable', 'array', 'max:5'],
-            'evidence.*' => ['file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
+    if (! $original) {
+        return back()->withErrors([
+            'violation' => 'Violation not found.'
         ]);
+    }
 
-$violationType = $original->resolvedViolationType();
-        DB::beginTransaction();
+    if (strtolower((string) $original->status) !== Violation::STATUS_DENIED) {
+        return back()->withErrors([
+            'violation' => 'Only a rejected violation can be resubmitted.'
+        ]);
+    }
 
-        try {
-            app(\App\Services\OffenseNumberService::class)->lockStudent((int) $original->user_id);
+    if (! $this->recorderMatches($original)) {
+        abort(403);
+    }
 
-            $ossStaffId = $this->ossStaffId();
-            $ossStaffLabel = $this->ossStaffName();
+    $validated = $request->validate([
+        'violation_date' => ['required', 'date'],
+        'description' => ['required', 'string', 'max:1000'],
+        'evidence' => ['nullable', 'array', 'max:5'],
+        'evidence.*' => ['file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
+    ]);
 
-            $violationData = [
-                'user_id' => $original->user_id,
-                'student_number' => $original->student_number,
-                'status' => Violation::STATUS_PENDING,
+    $violationType = $original->resolvedViolationType();
 
-// Track the original rejected violation.
-'resubmitted_from_violation_id' => (int) $original->violation_id,
+    DB::beginTransaction();
 
-// Preserve the administrator's rejection remarks.
-'resubmission_remarks' => trim((string) $original->review_remarks),
-'violation_type_id' => $violationType?->violation_type_id,                'violation_date' => $validated['violation_date'],
-                'description' => trim($validated['description']),
-'recorder_type' => 'admin',
-'recorder_id' => $ossStaffId,
-'recorder_name' => $ossStaffLabel,
-                'status' => Violation::STATUS_PENDING,
-            ];
+    try {
+        // Lock the student to prevent simultaneous resubmissions.
+        app(\App\Services\OffenseNumberService::class)
+            ->lockStudent((int) $original->user_id);
 
-            // `recorded_by_security_id` is deliberately NOT set (see store()).
+        // Reload the original record after acquiring the lock.
+        $original->refresh();
 
-            $violation = Violation::create($violationData);
-
-            $captureSessionId = $request->input('capture_session_id')
-                ? (string) $request->input('capture_session_id')
-                : null;
-            $this->storeEvidence($violation, $request, $ossStaffId, $captureSessionId);
-
-            DB::commit();
-
-            // Notify admins a (corrected) violation is awaiting confirmation.
-            try {
-                $studentName = trim(($original->student?->first_name ?? '') . ' ' . ($original->student?->last_name ?? ''));
-                $studentName = $studentName !== '' ? $studentName : ($original->student_number ?? 'a student');
-                $typeLabel = $violationType?->violation_type ?? 'the recorded violation';
-
-                app(\App\Services\AdminNotificationService::class)->create(
-                    type: 'violation_confirmation',
-                    title: 'Violation Resubmitted for Confirmation',
-                    message: 'OSS Staff resubmitted a corrected violation for ' . $studentName . ' (' . $original->student_number . '): ' . $typeLabel . '. Confirm or deny this violation.',
-                    targetType: 'violation',
-                    targetId: (int) $violation->violation_id,
-                );
-            } catch (\Throwable $e) {
-                // Notification must never break the resubmission.
-            }
-
-            return back()->with('success', 'Violation resubmitted successfully. It has been sent to the administrator for confirmation.');
-        } catch (\Throwable $exception) {
+        // Prevent another request from resubmitting the same record.
+        if (strtolower((string) $original->status) !== Violation::STATUS_DENIED) {
             DB::rollBack();
 
-            Log::error('OSS Staff violation resubmit failed', [
-                'violation_id' => $violationId,
-                'student_number' => $original?->student_number,
-                'error' => $exception->getMessage(),
-                'file' => $exception->getFile(),
-                'line' => $exception->getLine(),
-            ]);
-
             return back()->withErrors([
-                'violation' => 'Unable to resubmit the violation. Please try again later.',
+                'violation' => 'This violation has already been resubmitted or reviewed.'
             ]);
         }
+
+        $ossStaffId = $this->ossStaffId();
+
+        // Update the EXISTING rejected violation.
+        // Do not create another violation record.
+        $original->update([
+            'violation_type_id' => $violationType?->violation_type_id,
+            'violation_date' => $validated['violation_date'],
+            'description' => trim($validated['description']),
+            'status' => Violation::STATUS_PENDING,
+        ]);
+
+        // Keep the original violation ID.
+        $violation = $original;
+
+        // Attach newly submitted evidence to the SAME violation.
+        $captureSessionId = $request->input('capture_session_id')
+            ? (string) $request->input('capture_session_id')
+            : null;
+
+        $this->storeEvidence(
+            $violation,
+            $request,
+            $ossStaffId,
+            $captureSessionId
+        );
+
+        DB::commit();
+
+        // Notify Admin about the corrected submission.
+        try {
+            $studentName = trim(
+                ($original->student?->first_name ?? '') . ' ' .
+                ($original->student?->last_name ?? '')
+            );
+
+            $studentName = $studentName !== ''
+                ? $studentName
+                : ($original->student_number ?? 'a student');
+
+            $typeLabel = $violationType?->violation_type
+                ?? 'the recorded violation';
+
+            app(\App\Services\AdminNotificationService::class)->create(
+                type: 'violation_confirmation',
+                title: 'Violation Resubmitted for Confirmation',
+                message: 'OSS Staff resubmitted a corrected violation for '
+                    . $studentName . ' (' . $original->student_number
+                    . '): ' . $typeLabel
+                    . '. Confirm or deny this violation.',
+                targetType: 'violation',
+                targetId: (int) $violation->violation_id,
+            );
+
+        } catch (\Throwable $e) {
+            Log::warning('OSS Staff resubmission notification failed', [
+                'violation_id' => $violation->violation_id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        return back()->with(
+            'success',
+            'Violation corrected successfully and sent to the administrator for review.'
+        );
+
+    } catch (\Throwable $exception) {
+
+        DB::rollBack();
+
+        Log::error('OSS Staff violation resubmit failed', [
+            'violation_id' => $violationId,
+            'student_number' => $original?->student_number,
+            'error' => $exception->getMessage(),
+            'file' => $exception->getFile(),
+            'line' => $exception->getLine(),
+        ]);
+
+        return back()->withErrors([
+            'violation' => 'Unable to resubmit the violation. Please try again later.'
+        ]);
     }
+}
+
 
     /**
      * Store uploaded evidence for a violation privately and record audit/security

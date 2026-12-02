@@ -99,27 +99,38 @@
                                     <span class="text-muted small">—</span>
                                 @endif
                             </td>
-                            <td data-label="Status">
-                                @php $vStatus = strtolower((string) $violation->status); @endphp
-                                @if($vStatus === 'pending')
-                                    <x-admin.badge status="pending" label="Pending Review" />
-                                @elseif($vStatus === 'confirmed')
-                                    <x-admin.badge status="confirmed" label="Confirmed" />
-                                @elseif($vStatus === 'denied')
-                                    <x-admin.badge status="rejected" label="Rejected" />
-                                @else
-                                    <x-admin.badge status="gray" :label="$violation->status" />
-                                @endif
-                            </td>
- @if($vStatus === 'denied' && $violation->resubmissions->isEmpty())
 
-        {{-- Show the administrator's rejection reason --}}
-        <div class="small text-danger mb-1">
+<td data-label="Status">
+    @php
+        $vStatus = strtolower((string) $violation->status);
+        $isResubmitted = (
+            $vStatus === 'pending'
+            && $violation->reviewed_at
+            && !empty($violation->review_remarks)
+        );
+    @endphp
+
+    @if($vStatus === 'pending')
+        <x-admin.badge status="pending" label="Pending Review" />
+    @elseif($vStatus === 'confirmed')
+        <x-admin.badge status="confirmed" label="Confirmed" />
+    @elseif($vStatus === 'denied')
+        <x-admin.badge status="rejected" label="Rejected" />
+    @else
+        <x-admin.badge status="gray" :label="$violation->status" />
+    @endif
+</td>
+
+{{-- Review Note column --}}
+<td data-label="Review Note" class="text-end pt-cell-actions">
+
+    @if($vStatus === 'denied')
+
+        <div class="small text-danger mb-2">
             <strong>Admin rejection:</strong>
             {{ $violation->review_remarks ?: 'No reason provided.' }}
         </div>
 
-        {{-- Allow resubmission --}}
         <button type="button"
             class="btn btn-sm admin-btn admin-btn-warning resubmit-trigger"
             data-violation-id="{{ $violation->violation_id }}"
@@ -134,12 +145,21 @@
             Resubmit
         </button>
 
-    @elseif($vStatus === 'denied' && $violation->resubmissions->isNotEmpty())
+    @elseif($isResubmitted)
 
-        {{-- Already resubmitted: hide the Resubmit button --}}
-        <span class="badge bg-info text-dark">
-            Resubmitted as #{{ $violation->resubmissions->first()->violation_id }}
+        <span class="badge bg-info text-dark mb-1">
+            <i class="bi bi-arrow-repeat me-1"></i>
+            Resubmitted
         </span>
+
+        <div class="small text-muted">
+            Previous rejection:
+            {{ $violation->review_remarks }}
+        </div>
+
+        <div class="small text-warning mt-1">
+            Awaiting administrator review
+        </div>
 
     @elseif($violation->review_remarks)
 
