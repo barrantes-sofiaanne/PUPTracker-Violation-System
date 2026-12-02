@@ -23,6 +23,7 @@ return new class extends Migration
             });
         }
 
+
         if (! Schema::hasTable('prohibited_clothing_service_obligations')) {
             Schema::create('prohibited_clothing_service_obligations', function (Blueprint $table): void {
                 $table->bigIncrements('obligation_id');
@@ -35,17 +36,43 @@ return new class extends Migration
                 $table->unsignedBigInteger('completed_by_admin_id')->nullable();
                 $table->timestamp('reopened_at')->nullable();
                 $table->unsignedBigInteger('reopened_by_admin_id')->nullable();
-$table->unsignedBigInteger('merged_into_obligation_id')->nullable();
-$table->index('merged_into_obligation_id', 'pcs_obl_merged_idx');                $table->unsignedInteger('merged_hours')->default(0);
+                $table->unsignedBigInteger('merged_into_obligation_id')->nullable();
+                $table->index('merged_into_obligation_id', 'pcs_obl_merged_idx');
+                $table->unsignedInteger('merged_hours')->default(0);
                 $table->timestamps();
             });
         }
 
-        if (Schema::hasTable('prohibited_clothing_service_obligations')
-            && ! Schema::hasColumn('prohibited_clothing_service_obligations', 'merged_into_obligation_id')) {
+        if (
+            Schema::hasTable('prohibited_clothing_service_obligations')
+            && ! Schema::hasColumn('prohibited_clothing_service_obligations', 'merged_into_obligation_id')
+        ) {
             Schema::table('prohibited_clothing_service_obligations', function (Blueprint $table): void {
-$table->unsignedBigInteger('merged_into_obligation_id')->nullable();
-$table->index('merged_into_obligation_id', 'pcs_obl_merged_idx');                $table->unsignedInteger('merged_hours')->default(0);
+                $table->unsignedBigInteger('merged_into_obligation_id')->nullable();
+            });
+        }
+
+        if (
+            Schema::hasTable('prohibited_clothing_service_obligations')
+            && ! Schema::hasColumn('prohibited_clothing_service_obligations', 'merged_hours')
+        ) {
+            Schema::table('prohibited_clothing_service_obligations', function (Blueprint $table): void {
+                $table->unsignedInteger('merged_hours')->default(0);
+            });
+        }
+
+        $mergedIndexExists = DB::select(
+            "SHOW INDEX FROM prohibited_clothing_service_obligations
+             WHERE Column_name = ?",
+            ['merged_into_obligation_id']
+        );
+
+        if (empty($mergedIndexExists)) {
+            Schema::table('prohibited_clothing_service_obligations', function (Blueprint $table): void {
+                $table->index(
+                    'merged_into_obligation_id',
+                    'pcs_obl_merged_idx'
+                );
             });
         }
 
