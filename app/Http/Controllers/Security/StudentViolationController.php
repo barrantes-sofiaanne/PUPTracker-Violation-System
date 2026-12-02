@@ -132,13 +132,14 @@ class StudentViolationController extends Controller
         $status = (string) $request->input('status', '');
         $status = in_array($status, ['pending', 'confirmed', 'denied', 'rejected'], true) ? $status : '';
 
-        $violations = Violation::with([
-                'student.studentInfo.program',
-                'student.studentInfo.year',
-                'student.studentInfo.section',
-                'violationType.violationCategory',
-                'evidence',
-            ])
+       $violations = Violation::with([
+    'student.studentInfo.program',
+    'student.studentInfo.year',
+    'student.studentInfo.section',
+    'violationType.violationCategory',
+    'evidence',
+    'resubmissions',
+])
             ->where(function ($query) {
                 // Submitted Violations is the officer's tracker for Pending,
                 // Confirmed AND Rejected submissions, so denied rows are shown.
@@ -489,105 +490,152 @@ return \App\Support\Responses::unexpectedError();
      * audit. Same-day resubmission after rejection is allowed (the denied row
      * does not count as an effective violation).
      */
-    public function resubmitViolation(Request $request, int $violationId)
-    {
-        $security = Auth::guard('security')->user();
-        if (! $security) {
-            return response()->json(['message' => 'Unauthenticated.'], 401);
-        }
 
-        $original = Violation::query()->find($violationId);
+public function resubmitViolation(Request $request, int $violationId)
+{
+    $security = Auth::guard('security')->user();
 
-        if (! $original) {
-            return back()->withErrors(['violation' => 'Violation not found.']);
-        }
+    if (! $security) {
+        return response()->json(['message' => 'Unauthenticated.'], 401);
+    }
+
+    $original = Violation::query()->find($violationId);
+
+    if (! $original) {
+        return back()->withErrors([
+            'violation' => 'Violation not found.'
+        ]);
+    }
+
+    if (strtolower((string) $original->status) !== Violation::STATUS_DENIED) {
+        return back()->withErrors([
+            'violation' => 'Only a rejected violation can be resubmitted.'
+        ]);
+    }
+
+    if (! $this->recorderMatches($original, $security)) {
+        abort(403);
+    }
+
+    $validated = $request->validate([
+        'violation_date' => ['required', 'date'],
+        'description' => ['required', 'string', 'max:1000'],
+        'evidence' => ['nullable', 'array', 'max:5'],
+        'evidence.*' => ['file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
+    ]);
+
+    $violationType = $original->resolvedViolationType();
+
+    DB::beginTransaction();
+
+    try {
+        // Lock this student's violation operations.
+        app(\App\Services\OffenseNumberService::class)
+            ->lockStudent((int) $original->user_id);
+
+        // Refresh after acquiring the lock to prevent duplicate requests.
+        $original->refresh();
 
         if (strtolower((string) $original->status) !== Violation::STATUS_DENIED) {
-            return back()->withErrors(['violation' => 'Only a rejected violation can be resubmitted.']);
-        }
-
-        if (! $this->recorderMatches($original, $security)) {
-            abort(403);
-        }
-
-        $validated = $request->validate([
-            'violation_date' => ['required', 'date'],
-            'description' => ['required', 'string', 'max:1000'],
-            'evidence' => ['nullable', 'array', 'max:5'],
-            'evidence.*' => ['file', 'mimes:jpg,jpeg,png,pdf', 'max:5120'],
-        ]);
-
-$violationType = $original->resolvedViolationType();
-        DB::beginTransaction();
-
-        try {
-            app(\App\Services\OffenseNumberService::class)->lockStudent((int) $original->user_id);
-
-            $securityLabel = $this->buildSecurityAccountName($security);
-            $securityId = $security->id;
-
-            $violationData = [
-                'user_id' => $original->user_id,
-                'student_number' => $original->student_number,
-'violation_type_id' => $violationType?->violation_type_id,                'violation_date' => $validated['violation_date'],
-                'description' => trim($validated['description']),
-'recorder_type' => 'security',
-'recorder_id' => null,
-'recorder_name' => $securityLabel,
-                'status' => Violation::STATUS_PENDING,
-            ];
-
-            if (\Illuminate\Support\Facades\Schema::hasColumn('violation_tbl', 'recorded_by_security_id')) {
-                $violationData['recorded_by_security_id'] = $securityId;
-            }
-
-            $violation = Violation::create($violationData);
-
-            $captureSessionId = $request->input('capture_session_id')
-                ? (string) $request->input('capture_session_id')
-                : null;
-            $this->storeEvidence($violation, $request, $security, $securityId, $captureSessionId);
-
-            DB::commit();
-
-            // Notify admins a (corrected) violation is awaiting confirmation.
-            try {
-                $studentName = trim(($original->student?->first_name ?? '') . ' ' . ($original->student?->last_name ?? ''));
-                $studentName = $studentName !== '' ? $studentName : 'a student';
-                $studentNumber = (string) ($original->student_number ?? '');
-                $studentLabel = $studentNumber !== ''
-                    ? $studentName . ' (' . $studentNumber . ')'
-                    : $studentName;
-                $typeLabel = $violationType?->violation_type ?? 'the recorded violation';
-
-                app(\App\Services\AdminNotificationService::class)->create(
-                    type: 'violation_confirmation',
-                    title: 'Violation Resubmitted for Confirmation',
-                    message: 'Security resubmitted a corrected violation for ' . $studentLabel . ': ' . $typeLabel . '. Confirm or deny this violation.',
-                    targetType: 'violation',
-                    targetId: (int) $violation->violation_id,
-                );
-            } catch (\Throwable $e) {
-                // Notification must never break the resubmission.
-            }
-
-            return back()->with('success', 'Violation resubmitted successfully. It has been sent to the administrator for confirmation.');
-        } catch (\Throwable $exception) {
             DB::rollBack();
 
-            Log::error('Security violation resubmit failed', [
-                'violation_id' => $violationId,
-                'student_number' => $original?->student_number,
-                'error' => $exception->getMessage(),
-                'file' => $exception->getFile(),
-                'line' => $exception->getLine(),
-            ]);
-
             return back()->withErrors([
-                'violation' => 'Unable to resubmit the violation. Please try again later.',
+                'violation' => 'This violation has already been resubmitted or reviewed.'
             ]);
         }
+
+        // Preserve the previous rejection remarks and review history.
+        // Only update the corrected information and status.
+        $original->update([
+            'violation_type_id' => $violationType?->violation_type_id,
+            'violation_date' => $validated['violation_date'],
+            'description' => trim($validated['description']),
+            'status' => Violation::STATUS_PENDING,
+        ]);
+
+        // IMPORTANT: Use the original violation record.
+        // Do not create a new violation.
+        $violation = $original;
+
+        $securityId = (int) $security->id;
+
+        $captureSessionId = $request->input('capture_session_id')
+            ? (string) $request->input('capture_session_id')
+            : null;
+
+        // Save any newly uploaded evidence to the existing violation.
+        $this->storeEvidence(
+            $violation,
+            $request,
+            $security,
+            $securityId,
+            $captureSessionId
+        );
+
+        DB::commit();
+
+        // Notify Admin that the existing violation was corrected.
+        try {
+            $student = $original->student;
+
+            $studentName = trim(
+                ($student?->first_name ?? '') . ' ' .
+                ($student?->last_name ?? '')
+            );
+
+            $studentName = $studentName !== ''
+                ? $studentName
+                : 'a student';
+
+            $studentNumber = (string) ($original->student_number ?? '');
+
+            $studentLabel = $studentNumber !== ''
+                ? $studentName . ' (' . $studentNumber . ')'
+                : $studentName;
+
+            $typeLabel = $violationType?->violation_type
+                ?? 'the recorded violation';
+
+            app(\App\Services\AdminNotificationService::class)->create(
+                type: 'violation_confirmation',
+                title: 'Violation Resubmitted for Confirmation',
+                message: 'Security resubmitted a corrected violation for '
+                    . $studentLabel . ': ' . $typeLabel
+                    . '. Please review the corrected submission.',
+                targetType: 'violation',
+                targetId: (int) $violation->violation_id,
+            );
+
+        } catch (\Throwable $e) {
+            Log::warning('Security resubmission notification failed', [
+                'violation_id' => $violation->violation_id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        return back()->with(
+            'success',
+            'Violation corrected successfully and sent to the administrator for review.'
+        );
+
+    } catch (\Throwable $exception) {
+
+        DB::rollBack();
+
+        Log::error('Security violation resubmit failed', [
+            'violation_id' => $violationId,
+            'student_number' => $original?->student_number,
+            'error' => $exception->getMessage(),
+            'file' => $exception->getFile(),
+            'line' => $exception->getLine(),
+        ]);
+
+        return back()->withErrors([
+            'violation' => 'Unable to resubmit the violation. Please try again later.'
+        ]);
     }
+}
+
 
     /**
      * Store uploaded evidence for a violation privately and record audit/security

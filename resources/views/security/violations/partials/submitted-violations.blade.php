@@ -122,37 +122,82 @@
                                     <span class="text-muted small">—</span>
                                 @endif
                             </td>
-                            <td data-label="Status">
-                                @php $vStatus = strtolower((string) $violation->status); @endphp
-                                @if($vStatus === 'pending')
-                                    <x-admin.badge status="pending" label="Pending Review" />
-                                @elseif($vStatus === 'confirmed')
-                                    <x-admin.badge status="confirmed" label="Confirmed" />
-                                @elseif($vStatus === 'denied')
-                                    <x-admin.badge status="rejected" label="Rejected" />
-                                @else
-                                    <x-admin.badge status="gray" :label="$violation->status" />
-                                @endif
-                            </td>
-                            <td class="text-end pt-cell-actions" data-label="Review Note">
-                                @if($vStatus === 'denied')
-                                    <button type="button"
-                                        class="btn btn-sm admin-btn admin-btn-warning resubmit-trigger"
-                                        data-violation-id="{{ $violation->violation_id }}"
-                                        data-student-number="{{ $violation->student_number }}"
-                                        data-student-name="{{ optional($violation->student)->last_name ?? '' }}, {{ optional($violation->student)->first_name ?? '' }}"
-                                        data-violation-type="{{ optional($violation->violationType)->violation_type ?? $violation->violation_type_display }}"
-                                        data-violation-date="{{ $violation->violation_date ? \Carbon\Carbon::parse($violation->violation_date)->format('Y-m-d\TH:i') : '' }}"
-                                        data-description="{{ $violation->description ?? '' }}"
-                                        data-reason="{{ $violation->review_remarks ?? '' }}">
-                                        <i class="bi bi-arrow-repeat me-1"></i>Resubmit
-                                    </button>
-                                @elseif($violation->review_remarks)
-                                    <span class="small text-muted" title="{{ $violation->review_remarks }}">{{ \Illuminate\Support\Str::limit($violation->review_remarks, 60) }}</span>
-                                @else
-                                    <span class="text-muted small">—</span>
-                                @endif
-                            </td>
+
+<td data-label="Status">
+    @php
+        $vStatus = strtolower((string) $violation->status);
+        $isResubmitted = (
+            $vStatus === 'pending'
+            && $violation->reviewed_at
+            && !empty($violation->review_remarks)
+        );
+    @endphp
+
+    @if($vStatus === 'pending')
+        <x-admin.badge status="pending" label="Pending Review" />
+    @elseif($vStatus === 'confirmed')
+        <x-admin.badge status="confirmed" label="Confirmed" />
+    @elseif($vStatus === 'denied')
+        <x-admin.badge status="rejected" label="Rejected" />
+    @else
+        <x-admin.badge status="gray" :label="$violation->status" />
+    @endif
+</td>
+
+{{-- Review Note column --}}
+<td data-label="Review Note" class="text-end pt-cell-actions">
+
+    @if($vStatus === 'denied')
+
+        <div class="small text-danger mb-2">
+            <strong>Admin rejection:</strong>
+            {{ $violation->review_remarks ?: 'No reason provided.' }}
+        </div>
+
+        <button type="button"
+            class="btn btn-sm admin-btn admin-btn-warning resubmit-trigger"
+            data-violation-id="{{ $violation->violation_id }}"
+            data-student-number="{{ $violation->student_number }}"
+            data-student-name="{{ optional($violation->student)->last_name ?? '' }}, {{ optional($violation->student)->first_name ?? '' }}"
+            data-violation-type="{{ optional($violation->violationType)->violation_type ?? $violation->violation_type_display }}"
+            data-violation-date="{{ $violation->violation_date ? \Carbon\Carbon::parse($violation->violation_date)->format('Y-m-d\TH:i') : '' }}"
+            data-description="{{ $violation->description ?? '' }}"
+            data-reason="{{ $violation->review_remarks ?? '' }}">
+
+            <i class="bi bi-arrow-repeat me-1"></i>
+            Resubmit
+        </button>
+
+    @elseif($isResubmitted)
+
+        <span class="badge bg-info text-dark mb-1">
+            <i class="bi bi-arrow-repeat me-1"></i>
+            Resubmitted
+        </span>
+
+        <div class="small text-muted">
+            Previous rejection:
+            {{ $violation->review_remarks }}
+        </div>
+
+        <div class="small text-warning mt-1">
+            Awaiting administrator review
+        </div>
+
+    @elseif($violation->review_remarks)
+
+        <span class="small text-muted"
+            title="{{ $violation->review_remarks }}">
+            {{ \Illuminate\Support\Str::limit($violation->review_remarks, 60) }}
+        </span>
+
+    @else
+
+        <span class="text-muted small">—</span>
+
+    @endif
+
+</td>
                         </tr>
                     @empty
                         <tr>

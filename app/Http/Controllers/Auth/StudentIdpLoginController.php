@@ -315,27 +315,42 @@ class StudentIdpLoginController extends Controller
     }
 
     /** Find preloaded student accounts using the verified IDP first/middle/last name. */
-    protected function findStudentsByIdpName(array $profile)
-    {
-        $first = $this->normalizeNamePart((string) ($profile['first_name'] ?? ''));
-        $middle = $this->normalizeNamePart((string) ($profile['middle_name'] ?? ''));
-        $last = $this->normalizeNamePart((string) ($profile['last_name'] ?? ''));
 
-        if ($first === '' || $last === '') {
-            return collect();
-        }
+/**
+ * Find unlinked student accounts using ONLY the verified IDP first and last
+ * names. Middle name and suffix are excluded from identity matching.
+ *
+ * If multiple students share the same first and last name, the existing
+ * duplicate-record verification flow will still require the student number,
+ * program, and section to identify the correct record.
+ */
+protected function findStudentsByIdpName(array $profile)
+{
+    $first = $this->normalizeNamePart((string) ($profile['first_name'] ?? ''));
+    $last = $this->normalizeNamePart((string) ($profile['last_name'] ?? ''));
 
-        return User::query()
-            ->with(['studentInfo.program', 'studentInfo.year', 'studentInfo.section', 'gender'])
-            ->where('roles_id', 2)
-            ->whereRaw("LOWER(TRIM(COALESCE(first_name, ''))) = ?", [$first])
-            ->whereRaw("LOWER(TRIM(COALESCE(middle_name, ''))) = ?", [$middle])
-            ->whereRaw("LOWER(TRIM(COALESCE(last_name, ''))) = ?", [$last])
-            ->where(function ($query) {
-                $query->whereNull('idp_subject')->orWhere('idp_subject', '');
-            })
-            ->get();
+    // Both first name and last name are required.
+    if ($first === '' || $last === '') {
+        return collect();
     }
+
+    return User::query()
+        ->with([
+            'studentInfo.program',
+            'studentInfo.year',
+            'studentInfo.section',
+            'gender'
+        ])
+        ->where('roles_id', 2)
+        ->whereRaw("LOWER(TRIM(COALESCE(first_name, ''))) = ?", [$first])
+        ->whereRaw("LOWER(TRIM(COALESCE(last_name, ''))) = ?", [$last])
+        ->where(function ($query) {
+            $query->whereNull('idp_subject')
+                  ->orWhere('idp_subject', '');
+        })
+        ->get();
+}
+
 
     /**
      * Section options for the registration dropdown.

@@ -200,5 +200,47 @@
         <div class="card-footer bg-white">
             {{ $violations->appends(request()->except('confirmation_page'))->links() }}
         </div>
+
+<td style="max-width:300px; white-space:normal;">
+
+    {{-- Identify a resubmitted violation --}}
+    @if($violation->resubmitted_from_violation_id)
+
+        <span class="badge bg-warning text-dark mb-1">
+            <i class="bi bi-arrow-repeat me-1"></i>
+            RESUBMISSION
+        </span>
+
+        <div class="small text-muted mb-1">
+            Resubmits rejected violation
+            #{{ $violation->resubmitted_from_violation_id }}
+        </div>
+
+    @endif
+
+    {{-- Current violation description --}}
+    <div>
+        {{ $violation->description ?: '-' }}
+    </div>
+
+    {{-- Previous administrator rejection remarks --}}
+    @if($violation->resubmission_remarks)
+
+        <div class="mt-2 p-2 rounded border border-warning-subtle bg-warning bg-opacity-10">
+
+            <strong class="small">
+                Previous rejection remarks:
+            </strong>
+
+            <div class="small">
+                {{ $violation->resubmission_remarks }}
+            </div>
+
+        </div>
+
+    @endif
+
+</td>
+
     @endif
 </div>
