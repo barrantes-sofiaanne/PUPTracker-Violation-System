@@ -558,9 +558,10 @@ background: #ffffff;
             <form id="violationForm">
                 @csrf
 
-                <input type="hidden" id="selectedStudentNumber" name="student_number">
+    <input type="hidden" id="selectedStudentNumber" name="student_number">
 
-                <input type="hidden" id="selectedStudentId" name="student_id" value="">
+    {{-- Stores the selected student's user ID --}}
+    <input type="hidden" id="selectedStudentId" name="student_id">
 
                 <div class="modal-body">
                     <div class="row text-center mb-4">
