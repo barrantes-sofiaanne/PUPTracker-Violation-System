@@ -243,15 +243,15 @@
 
                            <div class="d-flex gap-1 flex-wrap">
 
-    <button
-        type="button"
-        class="admin-btn admin-btn-view admin-btn-sm viewStudent"
-        data-user-id="{{ $history->user_id ?? $history->student?->user_id }}"
-        aria-label="View {{ $history->student?->last_name ?? 'student' }}'s violation record"
-    >
-        <i class="bi bi-eye me-1"></i>
-        View
-    </button>
+<button
+    type="button"
+    class="admin-btn admin-btn-view admin-btn-sm viewStudent"
+    data-student-number="{{ $history->student_number ?: $history->student?->student_number }}"
+    aria-label="View {{ $history->student?->last_name ?? 'student' }}'s violation record"
+>
+    <i class="bi bi-eye me-1"></i>
+    View
+</button>
 
     {{-- Violation History is read-only: editing is intentionally unavailable here. --}}
 

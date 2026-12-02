@@ -292,14 +292,15 @@
                     </td>
 
                     <td>
-                        <button
-                            type="button"
-                            class="admin-btn admin-btn-view admin-btn-sm viewStudent"
-                            data-user-id="{{ $student->user_id }}"
-                            aria-label="View {{ $student->last_name }}, {{ $student->first_name }}'s violation record">
-                            <i class="bi bi-eye me-1"></i>
-                            View Record
-                        </button>
+<button
+    type="button"
+    class="admin-btn admin-btn-view admin-btn-sm viewStudent"
+    data-student-number="{{ $student->student_number ?: $student->violations->first()?->student_number }}"
+    aria-label="View {{ $student->last_name }}, {{ $student->first_name }}'s violation record"
+>
+    <i class="bi bi-eye me-1"></i>
+    View Record
+</button>
                     </td>
 
                 </tr>
