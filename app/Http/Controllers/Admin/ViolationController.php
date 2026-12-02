@@ -531,26 +531,39 @@ public function show(Request $request, int $user_id)
     ->where('user_id', $user_id)
     ->firstOrFail();
 
-    $allViolations = Violation::with([
-        'violationType.violationCategory',
-        'recorder.adminInfo'
-    ])
-    ->where('student_number', $user_id)
-    ->effective()
-    ->latest('violation_date')
-    ->get();
+    // Retrieve records linked by user_id.
+    // Also include legacy records linked by student_number.
+    $violationQuery = function () use ($student) {
+        return Violation::where(function ($query) use ($student) {
+            $query->where('user_id', $student->user_id);
 
-$individualViolations = Violation::with([
-    'violationType.violationCategory',
-    'recorder.adminInfo',
-    'recordingSecurity.securityInfo',
-    'recordingSecurity.securityProfile',
-])
-    ->where('student_number', $user_id)
-    ->effective()
-    ->latest('violation_date')
-    ->paginate(10)
-    ->appends($request->query());
+            if (!empty($student->student_number)) {
+                $query->orWhere(function ($legacyQuery) use ($student) {
+                    $legacyQuery->whereNull('user_id')
+                        ->where('student_number', $student->student_number);
+                });
+            }
+        })->effective();
+    };
+
+    $allViolations = $violationQuery()
+        ->with([
+            'violationType.violationCategory',
+            'recorder.adminInfo',
+        ])
+        ->latest('violation_date')
+        ->get();
+
+    $individualViolations = $violationQuery()
+        ->with([
+            'violationType.violationCategory',
+            'recorder.adminInfo',
+            'recordingSecurity.securityInfo',
+            'recordingSecurity.securityProfile',
+        ])
+        ->latest('violation_date')
+        ->paginate(10)
+        ->appends($request->query());
 
     $totalViolations = $allViolations->count();
 
