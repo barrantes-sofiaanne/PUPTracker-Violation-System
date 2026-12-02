@@ -602,7 +602,7 @@ public function show(Request $request, int $user_id)
 
     $summary = $allViolations
         ->groupBy(function (Violation $violation) use ($typeIdByName) {
-            $resolvedId = optional($violation->violationType)->violation_type_id;
+            $resolvedId = $violation->resolvedViolationType()?->violation_type_id;
 
             if ($resolvedId !== null) {
                 return 'type:' . $resolvedId;
@@ -617,6 +617,7 @@ public function show(Request $request, int $user_id)
         })
         ->map(function ($records) {
             $latest = $records->first();
+            $resolvedType = $latest->resolvedViolationType();
             $offenseLevel = $this->formatOffenseLevel($records->count());
 
             $disciplinarySanction = DisciplinarySanction::where(
@@ -650,11 +651,9 @@ public function show(Request $request, int $user_id)
                 : (($isProhibitedClothing || $disciplinarySanction) ? 'Sanction' : 'Unknown');
 
             return [
-                'category' => optional(optional($latest->violationType)->violationCategory)->category_name,
-                // Human-readable type name. The `violation_type` column stores the
-                // TYPE ID, so printing it directly showed numbers like "10"/"24".
-                // The relationship is the source of truth; Security does the same.
-                'violation_type' => optional($latest->violationType)->violation_type ?? $latest->violation_type,
+'category' => $resolvedType?->violationCategory?->category_name ?? '-',
+
+'violation_type' => $resolvedType?->violation_type ?? 'Unknown Violation',
                 'offense_level' => $offenseLevel,
                 'status' => $sanctionRequest?->status ?? 'No Request',
                 'violation_status' => $violationStatus,

@@ -106,9 +106,9 @@
             : '-' }}
     </td>
 
-    <td>
-        {{ optional($violation->violationType?->violationCategory)->category_name ?? '-' }}
-    </td>
+<td>
+    {{ $violation->violation_category_display }}
+</td>
 
     <td>
         {{ $violation->violation_type_display }}

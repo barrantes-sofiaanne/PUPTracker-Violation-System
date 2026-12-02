@@ -403,7 +403,7 @@
                             {{ $violation->offense_level ?: (strtolower((string) $violation->status) === \App\Models\Violation::STATUS_DENIED ? 'Rejected — not counted' : '—') }}
                         </span>
                         <span class="portal-badge muted">
-                            {{ $violation->violation_category_display }}
+                            {{ $violation->violation_type_display }}
                         </span>
                     </div>
                 </div>
