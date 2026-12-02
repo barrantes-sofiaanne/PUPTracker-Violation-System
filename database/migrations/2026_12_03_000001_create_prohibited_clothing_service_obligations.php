@@ -35,8 +35,8 @@ return new class extends Migration
                 $table->unsignedBigInteger('completed_by_admin_id')->nullable();
                 $table->timestamp('reopened_at')->nullable();
                 $table->unsignedBigInteger('reopened_by_admin_id')->nullable();
-                $table->unsignedBigInteger('merged_into_obligation_id')->nullable()->index();
-                $table->unsignedInteger('merged_hours')->default(0);
+$table->unsignedBigInteger('merged_into_obligation_id')->nullable();
+$table->index('merged_into_obligation_id', 'pcs_obl_merged_idx');                $table->unsignedInteger('merged_hours')->default(0);
                 $table->timestamps();
             });
         }
@@ -44,8 +44,8 @@ return new class extends Migration
         if (Schema::hasTable('prohibited_clothing_service_obligations')
             && ! Schema::hasColumn('prohibited_clothing_service_obligations', 'merged_into_obligation_id')) {
             Schema::table('prohibited_clothing_service_obligations', function (Blueprint $table): void {
-                $table->unsignedBigInteger('merged_into_obligation_id')->nullable()->index();
-                $table->unsignedInteger('merged_hours')->default(0);
+$table->unsignedBigInteger('merged_into_obligation_id')->nullable();
+$table->index('merged_into_obligation_id', 'pcs_obl_merged_idx');                $table->unsignedInteger('merged_hours')->default(0);
             });
         }
 
