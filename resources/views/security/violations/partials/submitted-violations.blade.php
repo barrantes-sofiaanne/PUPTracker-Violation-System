@@ -69,6 +69,7 @@
                         <th>Date</th>
                         <th>Student</th>
                         <th>Violation</th>
+                        <th>Offense / Service</th>
                         <th>Remarks</th>
                         <th>Evidence</th>
                         <th>Status</th>
@@ -85,6 +86,28 @@
                                 <div class="text-muted small">{{ optional($violation->student)->last_name ?? '' }}, {{ optional($violation->student)->first_name ?? '' }}</div>
                             </td>
                             <td data-label="Violation">{{ optional($violation->violationType)->violation_type ?? $violation->violation_type_display }}</td>
+                            <td data-label="Offense / Service">
+                                @php
+                                    $pcPolicy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
+                                    $isProhibitedClothing = $pcPolicy->appliesToViolation($violation);
+                                    $isEffectiveViolation = $violation->is_effective;
+                                    $pcHours = $isProhibitedClothing && $isEffectiveViolation
+                                        ? $pcPolicy->outstandingHours((int) $violation->user_id)
+                                        : 0;
+                                @endphp
+                                @if($isProhibitedClothing)
+                                    <div>{{ $violation->offense_level ?: 'Pending confirmation' }}</div>
+                                    @if(!$isEffectiveViolation)
+                                        <span class="text-muted small">No service obligation yet</span>
+                                    @elseif($violation->offense_level === '1st Offense')
+                                        <span class="text-muted small">Warning Only</span>
+                                    @else
+                                        <span class="text-muted small">{{ $pcHours }} Hours Outstanding</span>
+                                    @endif
+                                @else
+                                    <span class="text-muted small">—</span>
+                                @endif
+                            </td>
                             <td data-label="Remarks" style="max-width:220px; white-space:normal;">{{ $violation->description ?: '-' }}</td>
                             <td data-label="Evidence">
                                 @php $evCount = $violation->evidence->count(); @endphp
@@ -178,7 +201,7 @@
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="7" class="text-center py-5 text-muted">No submitted violations found.</td>
+                            <td colspan="8" class="text-center py-5 text-muted">No submitted violations found.</td>
                         </tr>
                     @endforelse
                 </tbody>

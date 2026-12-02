@@ -140,21 +140,37 @@ $violationsQuery = Violation::with([
         // configured sanction for the type — the same resolution used by the
         // summary and ViolationRecordingService.
         $warningLevelViolationIds = [];
+        $prohibitedClothingPolicy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
         foreach ($violations as $violation) {
             $type = $violation->violationType;
-            $offenseLevel = $violation->offense_level;
+            $isProhibitedClothing = $prohibitedClothingPolicy->appliesToType($type);
+            $offenseNumber = $isProhibitedClothing
+                ? $prohibitedClothingPolicy->effectiveOffenseNumberForViolation($violation)
+                : null;
+            $offenseLevel = $offenseNumber !== null
+                ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($offenseNumber)
+                : $violation->offense_level;
 
             if (! $type || $offenseLevel === '') {
                 continue;
             }
 
-            $sanction = $type->disciplinarySanctions
+            $sanction = $isProhibitedClothing
+                ? $prohibitedClothingPolicy->configuredSanction(
+                    (int) $type->violation_type_id,
+                    (int) $offenseNumber
+                )
+                : ($type->disciplinarySanctions
                     ->firstWhere('offense_level', $offenseLevel)
-                ?? $type->disciplinarySanctions
-                    ->sortBy('disciplinary_sanction_id')
-                    ->first();
+                    ?? $type->disciplinarySanctions
+                        ->sortBy('disciplinary_sanction_id')
+                        ->first());
 
-            if ($sanction && str_contains(strtolower((string) $sanction->disciplinary_sanction), 'warning')) {
+            $sanctionText = $isProhibitedClothing && $offenseNumber !== null
+                ? $prohibitedClothingPolicy->policySanctionText($offenseNumber)
+                : $sanction?->disciplinary_sanction;
+
+            if ($sanctionText && str_contains(strtolower((string) $sanctionText), 'warning')) {
                 $warningLevelViolationIds[(int) $violation->violation_id] = true;
             }
         }
@@ -340,6 +356,36 @@ foreach ($groupedViolations as $records) {
     $matchesViolationType($first, $approvedRequests)
     || $matchesViolationType($first, $assignedSanctionTypeKeys);
 
+$prohibitedClothingPolicy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
+$isProhibitedClothing = $prohibitedClothingPolicy->appliesToType($resolvedType);
+$effectiveOffenseNumber = $isProhibitedClothing
+    ? $prohibitedClothingPolicy->effectiveOffenseNumber(
+        (int) $user->user_id,
+        (int) $resolvedType->violation_type_id
+    )
+    : 0;
+$outstandingServiceHours = $isProhibitedClothing
+    ? $prohibitedClothingPolicy->outstandingHours((int) $user->user_id)
+    : null;
+$openProhibitedObligation = $isProhibitedClothing
+    ? $prohibitedClothingPolicy->openObligation((int) $user->user_id)
+    : null;
+$prohibitedServiceStatus = $openProhibitedObligation
+    ? ($openProhibitedObligation->record_id
+        ? (StudentSanctionRecord::query()
+            ->whereKey($openProhibitedObligation->record_id)
+            ->value('status') ?? 'Pending')
+        : 'Pending')
+    : ($effectiveOffenseNumber > 1 ? 'Completed' : null);
+
+if ($isProhibitedClothing) {
+    $offenseLevel = app(\App\Services\OffenseNumberService::class)
+        ->formatOffenseLevel($effectiveOffenseNumber);
+    $disciplinarySanction = $prohibitedClothingPolicy->policySanctionText($effectiveOffenseNumber);
+    $status = $effectiveOffenseNumber === 1 ? 'Warning' : 'Sanction';
+    $hasSanctionWorkflow = $openProhibitedObligation?->record_id !== null;
+}
+
 $workflowStatus = $hasSanctionWorkflow
     ? 'Assigned'
     : (
@@ -386,13 +432,27 @@ $workflowStatus = $hasSanctionWorkflow
             ? ($hasEffective ? '(New record awaiting confirmation)' : ($first->description ?: 'Awaiting confirmation'))
             : ($count > 1 ? '(Multiple instances - see log)' : ($first->description ?: 'No remarks')),
 
-        'disciplinary_sanction' => $disciplinarySanction,
+        'disciplinary_sanction' => $isProhibitedClothing
+            ? ($effectiveOffenseNumber === 1
+                ? 'Warning Only'
+                : ($outstandingServiceHours > 0
+                    ? $outstandingServiceHours . ' Hours Outstanding'
+                    : 'Previous obligation completed — 0 Hours Outstanding'))
+            : $disciplinarySanction,
+
+        'outstanding_service_hours' => $outstandingServiceHours,
+        'service_obligation_status' => $isProhibitedClothing
+            ? $prohibitedServiceStatus
+            : null,
 
         // Only sanctions that require administration scheduling (Community or
         // Campus Service) expose Request Sanction in the student UI.
-'requires_sanction_request' =>
-    !  $disciplinarySanction !== 'N/A'
-    && ! $hasSanctionWorkflow,
+'requires_sanction_request' => $isProhibitedClothing
+    ? ($effectiveOffenseNumber > 1
+        && $outstandingServiceHours > 0
+        && ! $hasSanctionWorkflow
+        && ! $matchesViolationType($first, $activeRequests))
+    : (! $disciplinarySanction !== 'N/A' && ! $hasSanctionWorkflow),
         'violation_status' => $status,
 
         'workflow_status' => $workflowStatus,
@@ -483,10 +543,17 @@ public function requestSanction(Request $request)
     }
 
 $offenseCount = app(\App\Services\OffenseNumberService::class)
-    ->currentOffenseNumber(
+->currentOffenseNumber(
         (int) $user->user_id,
         (int) $violationType->violation_type_id
     );
+$prohibitedClothingPolicy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
+if ($prohibitedClothingPolicy->appliesToType($violationType)) {
+    $offenseCount = $prohibitedClothingPolicy->effectiveOffenseNumber(
+        (int) $user->user_id,
+        (int) $violationType->violation_type_id
+    );
+}
 
     if ($offenseCount < 1) {
         return response()->json([
@@ -498,12 +565,33 @@ $offenseCount = app(\App\Services\OffenseNumberService::class)
     $offenseLevel = app(\App\Services\OffenseNumberService::class)
         ->formatOffenseLevel($offenseCount);
 
-    $assignedSanction = DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
-        ->where('offense_level', $offenseLevel)
-        ->first()
-        ?? DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
-            ->orderBy('disciplinary_sanction_id')
-            ->first();
+    $assignedSanction = $prohibitedClothingPolicy->appliesToType($violationType)
+        ? $prohibitedClothingPolicy->configuredSanction(
+            (int) $violationType->violation_type_id,
+            $offenseCount
+        )
+        : (DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
+            ->where('offense_level', $offenseLevel)
+            ->first()
+            ?? DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
+                ->orderBy('disciplinary_sanction_id')
+                ->first());
+
+    if ($prohibitedClothingPolicy->appliesToType($violationType)
+        && $offenseCount <= 1) {
+        return response()->json([
+            'success' => false,
+            'message' => 'The first Prohibited Clothing offense is warning-only and does not require a sanction request.',
+        ], 422);
+    }
+
+    if ($prohibitedClothingPolicy->appliesToType($violationType)
+        && $prohibitedClothingPolicy->outstandingHours((int) $user->user_id) <= 0) {
+        return response()->json([
+            'success' => false,
+            'message' => 'There is no outstanding Prohibited Clothing service obligation to schedule.',
+        ], 422);
+    }
 
     if (!$assignedSanction) {
         return response()->json([
@@ -1176,6 +1264,10 @@ public function requestCorrection(
             }
 
             $notes = trim((string) $request->input('proof_notes', ''));
+            $policy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
+            $proofServiceHours = $policy->appliesToViolation($record->violation)
+                ? $policy->outstandingHoursForRecord((int) $record->record_id)
+                : null;
 
             // If the record was never assigned (still Pending), submitting a
             // proof implies it is now active/in progress.
@@ -1195,7 +1287,8 @@ public function requestCorrection(
                     $file,
                     $notes,
                     $proofCode,
-                    $sha256
+                    $sha256,
+                    $proofServiceHours
                 ): void {
                    $record->update([
     'status' => $record->status,
@@ -1223,6 +1316,7 @@ public function requestCorrection(
                         'mime_type' => $file->getMimeType(),
                         'file_size' => $file->getSize(),
                         'sha256_hash' => $sha256,
+                        'service_hours' => $proofServiceHours,
                         'notes' => $notes,
                         'status' => \App\Models\SanctionProof::STATUS_SUBMITTED,
                         'submitted_at' => now(),

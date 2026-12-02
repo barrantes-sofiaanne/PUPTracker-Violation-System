@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $original_name
  * @property string|null $mime_type
  * @property int|null $file_size
+ * @property int|null $service_hours
  * @property string|null $sha256_hash
  * @property string|null $notes
  * @property string|null $status       submitted | accepted | rejected
@@ -46,6 +47,7 @@ class SanctionProof extends Model
         'mime_type',
         'file_size',
         'sha256_hash',
+        'service_hours',
         'notes',
         'status',
         'reviewed_by_admin_id',

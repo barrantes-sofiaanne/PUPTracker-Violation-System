@@ -57,6 +57,12 @@
                     <span class="admin-filter-label">Sanction Details</span>
                     <div class="border rounded-3 p-3 bg-light">{{ $assignedSanction?->disciplinary_sanction ?: 'No matching sanction is configured yet.' }}</div>
                 </div>
+                @if($isProhibitedClothing && $effectiveOffenseNumber > 1)
+                    <div class="col-12">
+                        <span class="admin-filter-label">Current Outstanding Service Hours</span>
+                        <div class="border rounded-3 p-3 bg-light">{{ $outstandingServiceHours }} Hours Outstanding</div>
+                    </div>
+                @endif
                 @if (
     $sanctionRequest->status === 'Declined' &&
     $sanctionRequest->decline_reason

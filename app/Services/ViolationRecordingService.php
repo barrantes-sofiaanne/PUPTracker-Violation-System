@@ -227,13 +227,33 @@ class ViolationRecordingService
         $sanction = DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
             ->where('offense_level', $offenseLevel)
             ->first();
+        $offenseNumber = app(OffenseNumberService::class)->currentOffenseNumber(
+            $userId,
+            (int) $violationType->violation_type_id
+        ) + 1;
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        if ($policy->appliesToType($violationType)) {
+            $offenseNumber = $policy->effectiveOffenseNumber(
+                $userId,
+                (int) $violationType->violation_type_id
+            ) + 1;
+            $offenseLevel = app(OffenseNumberService::class)
+                ->formatOffenseLevel($offenseNumber);
+            $sanction = $policy->configuredSanction(
+                (int) $violationType->violation_type_id,
+                $offenseNumber
+            );
+        }
 
         return [
             'category' => optional($violationType->violationCategory)->category_name,
             'violation_type' => $violationType->violation_type,
             'severity_level' => $violationType->severity_level,
             'offense_level' => $offenseLevel,
-            'sanction' => $sanction?->disciplinary_sanction ?? 'No disciplinary sanction configured.',
+            'sanction' => $policy->appliesToType($violationType)
+                ? $policy->policySanctionText($offenseNumber)
+                : ($sanction?->disciplinary_sanction ?? 'No disciplinary sanction configured.'),
         ];
     }
 
@@ -368,9 +388,23 @@ class ViolationRecordingService
                     ->map(function (Violation $record) {
                         $offenseLevel = $record->offense_level ?: 'N/A';
                         $resolvedViolationType = $record->resolvedViolationType();
+                        $policy = app(ProhibitedClothingServiceBalanceService::class);
+                        $isProhibitedClothing = $policy->appliesToType($resolvedViolationType);
 
                         $sanctionText = 'N/A';
-                        if (!empty($resolvedViolationType?->violation_type_id)) {
+                        if ($isProhibitedClothing) {
+                            $offenseNumber = $policy->effectiveOffenseNumberForViolation($record);
+                            if ($offenseNumber !== null) {
+                                $offenseLevel = app(OffenseNumberService::class)
+                                    ->formatOffenseLevel($offenseNumber);
+                                $outstandingHours = $policy->outstandingHours((int) $record->user_id);
+                                $sanctionText = $offenseNumber === 1
+                                    ? 'Warning Only'
+                                    : ($outstandingHours > 0
+                                        ? $outstandingHours . ' Hours Outstanding'
+                                        : 'Previous obligation completed - 0 Hours Outstanding');
+                            }
+                        } elseif (!empty($resolvedViolationType?->violation_type_id)) {
                             $disciplinarySanction = DisciplinarySanction::where(
                                     'violation_type_id',
                                     $resolvedViolationType->violation_type_id
