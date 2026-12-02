@@ -763,6 +763,7 @@ public function searchStudents(Request $request)
 
     return response()->json($students->map(function (User $student) {
         return [
+            'user_id' => $student->user_id,
             'student_number' => $student->student_number,
             'first_name' => $student->first_name,
             'last_name' => $student->last_name,
@@ -811,11 +812,17 @@ public function searchStudents(Request $request)
 
     public function previewViolation(Request $request): JsonResponse
     {
-        $request->validate([
-    'student_number' => ['required', 'string'],
-    'violation_type_id' => ['required', 'integer'],
+$validated = $request->validate([
+    'user_id' => ['required', 'integer', 'exists:users_tbl,user_id'],
+    'student_number' => ['nullable', 'string'],
+    'violation_type_id' => ['required', 'integer', 'exists:violation_type_tbl,violation_type_id'],
 ]);
 
+$student = User::where('user_id', $validated['user_id'])
+    ->whereHas('role', function ($query) {
+        $query->where('roles_name', 'Student');
+    })
+    ->firstOrFail();
 $violationType = ViolationType::with('violationCategory')
     ->find($request->violation_type_id);
         if (!$violationType) {
@@ -832,16 +839,23 @@ $violationType = ViolationType::with('violationCategory')
         |--------------------------------------------------------------------------
         */
 
-$previousCount = Violation::where(
-        'student_number',
-        $request->student_number
-    )
-    ->where(function ($query) use ($violationType) {
-        $query->where('violation_type', (string) $violationType->violation_type_id)
-            ->orWhere('violation_type', $violationType->violation_type);
-    })
-    ->effective()
-    ->count();
+$previousCount = Violation::where(function ($query) use ($student) {
+    $query->where('user_id', $student->user_id);
+
+    // Include older violation records that were saved without user_id.
+    if (!empty($student->student_number)) {
+        $query->orWhere(function ($legacyQuery) use ($student) {
+            $legacyQuery->whereNull('user_id')
+                ->where('student_number', $student->student_number);
+        });
+    }
+})
+->where(function ($query) use ($violationType) {
+    $query->where('violation_type', (string) $violationType->violation_type_id)
+        ->orWhere('violation_type', $violationType->violation_type);
+})
+->effective()
+->count();
 
         /*
         |--------------------------------------------------------------------------
@@ -988,25 +1002,27 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
             |--------------------------------------------------------------------------
             */
 
-            $exists = Violation::where(
-                    'student_number',
-                    $validated['student_number']
-                )
-                ->where(function ($query) use ($violationType) {
-                    $query->where('violation_type', (string) $violationType->violation_type_id)
-                        ->orWhere('violation_type', $violationType->violation_type);
-                })
-                ->whereDate(
-                    'violation_date',
-                    date(
-                        'Y-m-d',
-                        strtotime($validated['violation_date'])
-                    )
-                )
-                // A denied violation should not block re-recording the same real
-                // incident; pending + confirmed still block a same-day duplicate.
-                ->notDenied()
-                ->exists();
+$exists = Violation::where(function ($query) use ($validated) {
+        $query->where('user_id', $validated['user_id']);
+
+        // Check legacy rows that do not yet have user_id.
+        if (!empty($validated['student_number'])) {
+            $query->orWhere(function ($legacyQuery) use ($validated) {
+                $legacyQuery->whereNull('user_id')
+                    ->where('student_number', $validated['student_number']);
+            });
+        }
+    })
+    ->where(function ($query) use ($violationType) {
+        $query->where('violation_type', (string) $violationType->violation_type_id)
+            ->orWhere('violation_type', $violationType->violation_type);
+    })
+    ->whereDate(
+        'violation_date',
+        date('Y-m-d', strtotime($validated['violation_date']))
+    )
+    ->notDenied()
+    ->exists();
 
             if ($exists) {
 
@@ -1036,7 +1052,8 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
 
             $violation = Violation::create([
 
-                'student_number' => $validated['student_number'],
+                'user_id' => $validated['user_id'],
+    'student_number' => $validated['student_number'] ?? null,
 
                 'violation_type' => $violationType->violation_type_id,
 

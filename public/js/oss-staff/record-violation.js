@@ -2064,6 +2064,9 @@ document.addEventListener("DOMContentLoaded", function () {
             },
             body: JSON.stringify({
                 user_id: studentNumber,
+                student_number:
+                    document.getElementById("selectedStudentNumber").value ||
+                    null,
                 violation_type_id: violationTypeId,
             }),
         })
