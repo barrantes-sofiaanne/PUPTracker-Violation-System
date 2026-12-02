@@ -10,6 +10,7 @@ use App\Models\StudentSanctionRecord;
 use App\Models\User;
 use App\Models\Violation;
 use App\Models\ViolationType;
+use App\Services\ProhibitedClothingServiceBalanceService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -521,7 +522,10 @@ class CommunityServiceAssignmentTest extends TestCase
 
         $record = $this->createServiceRecord('2024-0001', 'Office of Student Affairs', '2026-09-15');
         // Give the record a proof path so a download would otherwise be possible.
-        $record->update(['proof_path' => 'sanction-proofs/' . $record->record_id . '/PROOF-2026-000001.pdf']);
+        $record->update([
+            'proof_path' => 'sanction-proofs/' . $record->record_id . '/PROOF-2026-000001.pdf',
+            'proof_access_key' => bin2hex(random_bytes(32)),
+        ]);
 
         $this->actingAs($intruder, 'student')
             ->get(route('student.proof.download', $record))
@@ -559,6 +563,25 @@ class CommunityServiceAssignmentTest extends TestCase
             'action' => 'Update Service Assignment',
             'module' => 'Sanction Records',
         ]);
+    }
+
+    private function createSanctionRow(int $typeId, string $offense, string $sanction): DisciplinarySanction
+    {
+        return DisciplinarySanction::create([
+            'violation_type_id' => $typeId,
+            'offense_level' => $offense,
+            'disciplinary_sanction' => $sanction,
+        ]);
+    }
+
+    private function recordClothingOffense(
+        User $student,
+        ProhibitedClothingServiceBalanceService $policy
+    ): Violation {
+        $violation = $this->createConfirmedViolation((string) $student->student_number, 90);
+        $policy->processEffectiveViolation($violation);
+
+        return $violation;
     }
 
     public function test_admin_cannot_edit_service_assignment_of_non_service_sanction(): void
@@ -617,7 +640,7 @@ class CommunityServiceAssignmentTest extends TestCase
         $this->assertStringContainsString('Please proceed to the Office of Student Services', $content);
         $this->assertStringContainsString('personal consultation with the head of the office', $content);
         // The notice element is rendered (not merely the stylesheet rule).
-        $this->assertStringContainsString('<div class="consultation-notice small"', $content);
+        $this->assertStringContainsString('<div class="consultation-notice"', $content);
         $this->assertStringNotContainsString('class="btn portal-btn btn-sm submit-proof-btn"', $content);
     }
 
@@ -641,7 +664,7 @@ class CommunityServiceAssignmentTest extends TestCase
         $this->assertStringContainsString('class="btn portal-btn btn-sm submit-proof-btn"', $content);
         // The consultation notice element is only rendered for non-service
         // sanctions (the CSS class itself is always present in the stylesheet).
-        $this->assertStringNotContainsString('<div class="consultation-notice small"', $content);
+        $this->assertStringNotContainsString('<div class="consultation-notice"', $content);
     }
 
     public function test_student_cannot_submit_proof_for_non_service_sanction(): void
@@ -701,6 +724,376 @@ class CommunityServiceAssignmentTest extends TestCase
             'student_number' => '2024-0001',
             'notification_type' => 'sanction',
         ]);
+    }
+
+    public function test_prohibited_clothing_first_offense_is_warning_only(): void
+    {
+        $this->createTables();
+        $student = $this->createStudent('2024-1001');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+
+        $violation = $this->createConfirmedViolation('2024-1001', 90);
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+        $policy->processEffectiveViolation($violation);
+
+        $this->assertSame('1st Offense', $violation->fresh()->offense_level);
+        $this->assertSame('Warning Only', $policy->policySanctionText(1));
+        $this->assertSame(0, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame(0, StudentSanctionRecord::where('student_number', '2024-1001')->count());
+    }
+
+    public function test_prohibited_clothing_progression_is_cumulative_idempotent_and_type_scoped(): void
+    {
+        $this->createTables();
+        $student = $this->createStudent('2024-1002');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createViolationType(91, 'Littering');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+        $this->createDisciplinarySanction(90, '2nd Offense', 'Community service 3 hours');
+        $this->createDisciplinarySanction(90, '3rd Offense', 'Community service 6 hours');
+        $this->createDisciplinarySanction(90, '4th Offense', 'Community service 9 hours');
+        $this->createDisciplinarySanction(90, '5th Offense', 'Community service 12 hours');
+
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+        $this->recordClothingOffense($student, $policy); // 1st: warning only
+        $second = $this->recordClothingOffense($student, $policy); // 2nd: 3
+        $policy->processEffectiveViolation($second); // duplicate processing
+        $this->assertSame(3, $policy->outstandingHours((int) $student->user_id));
+
+        $this->recordClothingOffense($student, $policy); // 3rd: 6
+        $this->assertSame(6, $policy->outstandingHours((int) $student->user_id));
+        $this->recordClothingOffense($student, $policy); // 4th: 9
+        $this->assertSame(9, $policy->outstandingHours((int) $student->user_id));
+        $this->recordClothingOffense($student, $policy); // 5th: 12
+        $this->assertSame(12, $policy->outstandingHours((int) $student->user_id));
+
+        $pending = $this->createConfirmedViolation('2024-1002', 90);
+        $pending->update(['status' => Violation::STATUS_PENDING]);
+        $policy->processEffectiveViolation($pending);
+        $this->assertSame(12, $policy->outstandingHours((int) $student->user_id));
+
+        $denied = $this->createConfirmedViolation('2024-1002', 90);
+        $denied->update(['status' => Violation::STATUS_DENIED]);
+        $policy->processEffectiveViolation($denied);
+        $deleted = $this->createConfirmedViolation('2024-1002', 90);
+        $deleted->update(['status' => Violation::STATUS_DELETED]);
+        $policy->processEffectiveViolation($deleted);
+        $this->assertSame(12, $policy->outstandingHours((int) $student->user_id));
+
+        $unrelated = $this->createConfirmedViolation('2024-1002', 91);
+        $policy->processEffectiveViolation($unrelated);
+        $this->assertSame(12, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame(4, DB::table('prohibited_clothing_service_offenses')->count());
+    }
+
+    public function test_migration_backfills_existing_completed_and_outstanding_clothing_obligations(): void
+    {
+        $this->createTables();
+        $admin = $this->createAdmin('admin@example.com');
+        $student = $this->createStudent('2024-1008');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createViolationType(91, 'Littering');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+        $serviceSanction = $this->createSanctionRow(90, '2nd Offense', 'Community service 3 hours');
+        $this->createDisciplinarySanction(90, '3rd Offense', 'Community service 6 hours');
+        $this->createDisciplinarySanction(91, '1st Offense', 'Fine');
+
+        $first = $this->createConfirmedViolation('2024-1008', 90);
+        $first->update(['violation_date' => now()->subDays(5)]);
+        $second = $this->createConfirmedViolation('2024-1008', 90);
+        $second->update(['violation_date' => now()->subDays(4)]);
+        $third = $this->createConfirmedViolation('2024-1008', 90);
+        $third->update(['violation_date' => now()->subDay()]);
+
+        $completedRecord = StudentSanctionRecord::create([
+            'student_number' => $student->student_number,
+            'violation_id' => $second->violation_id,
+            'assigned_sanction_id' => $serviceSanction->disciplinary_sanction_id,
+            'status' => StudentSanctionRecord::STATUS_COMPLETED,
+            'date_assigned' => now()->subDays(4),
+            'date_completed' => now()->subDays(2),
+            'completion_reviewed_by_admin_id' => $admin->id,
+        ]);
+        SanctionProof::create([
+            'record_id' => $completedRecord->record_id,
+            'student_number' => $student->student_number,
+            'disk_path' => 'proof-accepted-before-migration.pdf',
+            'status' => SanctionProof::STATUS_ACCEPTED,
+            'reviewed_by_admin_id' => $admin->id,
+            'reviewed_at' => now()->subDays(2),
+            'service_hours' => 3,
+            'submitted_at' => now()->subDays(3),
+        ]);
+
+        $migration = require base_path(
+            'database/migrations/2026_12_03_000001_create_prohibited_clothing_service_obligations.php'
+        );
+        $migration->up();
+
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+        $this->assertSame(3, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame('completed', DB::table('prohibited_clothing_service_obligations')
+            ->where('record_id', $completedRecord->record_id)
+            ->value('status'));
+        $this->assertSame('open', DB::table('prohibited_clothing_service_obligations')
+            ->where('user_id', $student->user_id)
+            ->where('status', 'open')
+            ->value('status'));
+        $this->assertSame(3, (int) DB::table('prohibited_clothing_service_offenses')
+            ->where('violation_id', $third->violation_id)
+            ->value('balance_after'));
+        $this->assertSame('Fine', DisciplinarySanction::where('violation_type_id', 91)
+            ->where('offense_level', '1st Offense')
+            ->value('disciplinary_sanction'));
+
+        $migration->down();
+        $this->assertSame('Community service 6 hours', DisciplinarySanction::where('violation_type_id', 90)
+            ->where('offense_level', '3rd Offense')
+            ->value('disciplinary_sanction'));
+    }
+
+    public function test_only_full_current_proof_acceptance_resets_balance_and_sixth_offense_restarts_at_three(): void
+    {
+        $this->createTables();
+        $admin = $this->createAdmin('admin@example.com');
+        $student = $this->createStudent('2024-1003');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+        $serviceSanction = $this->createSanctionRow(90, '2nd Offense', 'Community service 3 hours');
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        $this->recordClothingOffense($student, $policy);
+        $this->recordClothingOffense($student, $policy);
+        $this->recordClothingOffense($student, $policy);
+        $fourth = $this->recordClothingOffense($student, $policy);
+        $record = $policy->assignRecord($student, $fourth, $serviceSanction, [
+            'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
+            'date_assigned' => now(),
+        ]);
+        $this->assertNotNull($record);
+        $record->update(['proof_path' => 'proof-fourth.pdf']);
+        SanctionProof::create([
+            'record_id' => $record->record_id,
+            'student_number' => $student->student_number,
+            'disk_path' => 'proof-fourth.pdf',
+            'status' => SanctionProof::STATUS_SUBMITTED,
+            'service_hours' => 9,
+            'submitted_at' => now(),
+        ]);
+
+        $this->recordClothingOffense($student, $policy);
+        $this->assertSame(12, $policy->outstandingHours((int) $student->user_id));
+        $record->refresh();
+        $this->assertSame(12, $record->cumulative_service_hours);
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.sanctions.records.complete', $record))
+            ->assertSessionHasErrors('sanction_record');
+        $this->assertSame(12, $policy->outstandingHours((int) $student->user_id));
+
+        $record->update(['proof_path' => 'proof-full-obligation.pdf']);
+        SanctionProof::create([
+            'record_id' => $record->record_id,
+            'student_number' => $student->student_number,
+            'disk_path' => 'proof-full-obligation.pdf',
+            'status' => SanctionProof::STATUS_SUBMITTED,
+            'service_hours' => 12,
+            'submitted_at' => now()->addSecond(),
+        ]);
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.sanctions.records.complete', $record))
+            ->assertSessionHas('success');
+        $record->refresh();
+        $this->assertSame(StudentSanctionRecord::STATUS_COMPLETED, $record->status);
+        $this->assertSame(0, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame('completed', DB::table('prohibited_clothing_service_obligations')
+            ->where('record_id', $record->record_id)
+            ->value('status'));
+
+        $sixth = $this->recordClothingOffense($student, $policy);
+        $this->assertSame('6th Offense', $sixth->fresh()->offense_level);
+        $this->assertSame(3, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame(5, DB::table('prohibited_clothing_service_offenses')->count());
+    }
+
+    public function test_proof_upload_and_rejection_leave_the_outstanding_balance_unchanged(): void
+    {
+        $this->createTables();
+        $admin = $this->createAdmin('admin@example.com');
+        $student = $this->createStudent('2024-1004');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+        $serviceSanction = $this->createSanctionRow(90, '2nd Offense', 'Community service 3 hours');
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        $this->recordClothingOffense($student, $policy);
+        $second = $this->recordClothingOffense($student, $policy);
+        $record = $policy->assignRecord($student, $second, $serviceSanction, [
+            'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
+            'date_assigned' => now(),
+        ]);
+
+        \Illuminate\Support\Facades\Storage::fake('local');
+        config(['filesystems.evidence_disk' => 'local']);
+        $this->actingAs($student, 'student')
+            ->postJson(route('student.submit-proof'), [
+                'record_id' => $record->record_id,
+                'proof_file' => UploadedFile::fake()->image('service-proof.jpg', 640, 480),
+            ])
+            ->assertOk()
+            ->assertJsonPath('success', true);
+
+        $this->assertSame(3, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame(3, (int) SanctionProof::where('record_id', $record->record_id)
+            ->latest('proof_id')->value('service_hours'));
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.sanctions.records.reject-proof', $record), [
+                'reason' => 'Please submit the completed service form.',
+            ])
+            ->assertSessionHas('success');
+        $this->assertSame(3, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame('rejected', SanctionProof::where('record_id', $record->record_id)
+            ->latest('proof_id')->value('status'));
+    }
+
+    public function test_reopening_completed_prohibited_clothing_record_restores_its_balance(): void
+    {
+        $this->createTables();
+        $admin = $this->createAdmin('admin@example.com');
+        $student = $this->createStudent('2024-1005');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+        $serviceSanction = $this->createSanctionRow(90, '2nd Offense', 'Community service 3 hours');
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        $this->recordClothingOffense($student, $policy);
+        $second = $this->recordClothingOffense($student, $policy);
+        $record = $policy->assignRecord($student, $second, $serviceSanction, [
+            'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
+            'date_assigned' => now(),
+        ]);
+        $record->update(['proof_path' => 'proof.pdf']);
+        SanctionProof::create([
+            'record_id' => $record->record_id,
+            'student_number' => $student->student_number,
+            'disk_path' => 'proof.pdf',
+            'status' => SanctionProof::STATUS_SUBMITTED,
+            'service_hours' => 3,
+            'submitted_at' => now(),
+        ]);
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.sanctions.records.complete', $record))
+            ->assertSessionHas('success');
+        $this->assertSame(0, $policy->outstandingHours((int) $student->user_id));
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.sanctions.records.revert', $record), [
+                'reason' => 'Reopen for verification.',
+            ])
+            ->assertSessionHas('success');
+
+        $record->refresh();
+        $this->assertSame(StudentSanctionRecord::STATUS_IN_PROGRESS, $record->status);
+        $this->assertSame(3, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame(1, DB::table('prohibited_clothing_service_offenses')->count());
+    }
+
+    public function test_reopening_completed_obligation_merges_into_an_existing_open_balance(): void
+    {
+        $this->createTables();
+        $admin = $this->createAdmin('admin@example.com');
+        $student = $this->createStudent('2024-1006');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+        $serviceSanction = $this->createSanctionRow(90, '2nd Offense', 'Community service 3 hours');
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        $this->recordClothingOffense($student, $policy);
+        $second = $this->recordClothingOffense($student, $policy);
+        $completedRecord = $policy->assignRecord($student, $second, $serviceSanction, [
+            'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
+            'date_assigned' => now(),
+        ]);
+        $completedRecord->update(['proof_path' => 'proof-first.pdf']);
+        SanctionProof::create([
+            'record_id' => $completedRecord->record_id,
+            'student_number' => $student->student_number,
+            'disk_path' => 'proof-first.pdf',
+            'status' => SanctionProof::STATUS_SUBMITTED,
+            'service_hours' => 3,
+            'submitted_at' => now(),
+        ]);
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.sanctions.records.complete', $completedRecord))
+            ->assertSessionHas('success');
+
+        $third = $this->recordClothingOffense($student, $policy);
+        $activeRecord = $policy->assignRecord($student, $third, $serviceSanction, [
+            'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
+            'date_assigned' => now(),
+        ]);
+        $this->assertSame(3, $policy->outstandingHours((int) $student->user_id));
+
+        $this->actingAs($admin, 'admin')
+            ->post(route('admin.sanctions.records.revert', $completedRecord), [
+                'reason' => 'Restore the full service obligation.',
+            ])
+            ->assertSessionHas('success');
+
+        $completedRecord->refresh();
+        $activeRecord->refresh();
+        $this->assertSame(StudentSanctionRecord::STATUS_MERGED, $completedRecord->status);
+        $this->assertSame(6, $activeRecord->cumulative_service_hours);
+        $this->assertSame(6, $policy->outstandingHours((int) $student->user_id));
+        $this->assertSame(1, DB::table('prohibited_clothing_service_obligations')
+            ->where('user_id', $student->user_id)
+            ->where('status', 'open')
+            ->count());
+        $this->assertSame(3, (int) DB::table('prohibited_clothing_service_obligations')
+            ->where('record_id', $completedRecord->record_id)
+            ->value('merged_hours'));
+        $this->assertSame('reopened_merged', DB::table('prohibited_clothing_service_obligations')
+            ->where('record_id', $completedRecord->record_id)
+            ->value('status'));
+    }
+
+    public function test_new_offense_supersedes_proof_for_the_previous_balance(): void
+    {
+        $this->createTables();
+        $student = $this->createStudent('2024-1007');
+        $this->createViolationType(90, 'Prohibited Clothing');
+        $this->createDisciplinarySanction(90, '1st Offense', 'Warning');
+        $serviceSanction = $this->createSanctionRow(90, '2nd Offense', 'Community service 3 hours');
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        $this->recordClothingOffense($student, $policy);
+        $second = $this->recordClothingOffense($student, $policy);
+        $record = $policy->assignRecord($student, $second, $serviceSanction, [
+            'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
+            'date_assigned' => now(),
+        ]);
+        $record->update(['proof_path' => 'proof-old-balance.pdf']);
+        $proof = SanctionProof::create([
+            'record_id' => $record->record_id,
+            'student_number' => $student->student_number,
+            'disk_path' => 'proof-old-balance.pdf',
+            'status' => SanctionProof::STATUS_SUBMITTED,
+            'service_hours' => 3,
+            'submitted_at' => now(),
+        ]);
+
+        $this->recordClothingOffense($student, $policy);
+
+        $record->refresh();
+        $proof->refresh();
+        $this->assertSame(6, $record->cumulative_service_hours);
+        $this->assertNull($record->proof_path);
+        $this->assertSame('superseded', $proof->status);
+        $this->assertSame(6, $policy->outstandingHours((int) $student->user_id));
     }
 
     public function test_service_sanction_still_cannot_be_completed_without_proof(): void
@@ -764,8 +1157,12 @@ class CommunityServiceAssignmentTest extends TestCase
 
     private function createConfirmedViolation(string $studentNumber, int $violationTypeId): Violation
     {
+        $student = User::where('student_number', $studentNumber)->firstOrFail();
+
         return Violation::create([
+            'user_id' => $student->user_id,
             'student_number' => $studentNumber,
+            'violation_type_id' => $violationTypeId,
             'violation_type' => $violationTypeId,
             'violation_date' => now(),
             'description' => 'Confirmed violation.',
@@ -907,7 +1304,9 @@ class CommunityServiceAssignmentTest extends TestCase
             },
             'violation_tbl' => function (Blueprint $table): void {
                 $table->increments('violation_id');
+                $table->unsignedBigInteger('user_id')->nullable();
                 $table->string('student_number')->nullable();
+                $table->unsignedBigInteger('violation_type_id')->nullable();
                 $table->string('violation_type')->nullable();
                 $table->dateTime('violation_date')->nullable();
                 $table->text('description')->nullable();
@@ -947,13 +1346,18 @@ class CommunityServiceAssignmentTest extends TestCase
                 $table->date('starting_date')->nullable();
                 $table->timestamp('date_assigned')->nullable();
                 $table->timestamp('date_completed')->nullable();
+                $table->unsignedInteger('cumulative_service_hours')->nullable();
                 $table->string('proof_path', 500)->nullable();
+                $table->string('proof_access_key', 100)->nullable();
                 $table->string('proof_original_name', 255)->nullable();
                 $table->timestamp('proof_submitted_at')->nullable();
                 $table->text('proof_notes')->nullable();
                 $table->unsignedBigInteger('completion_reviewed_by_admin_id')->nullable();
                 $table->timestamp('completion_reviewed_at')->nullable();
                 $table->text('completion_remarks')->nullable();
+                $table->text('reopen_reason')->nullable();
+                $table->timestamp('reopened_at')->nullable();
+                $table->unsignedBigInteger('reopened_by_admin_id')->nullable();
             },
             'sanction_proofs_tbl' => function (Blueprint $table): void {
                 $table->increments('proof_id');
@@ -964,6 +1368,7 @@ class CommunityServiceAssignmentTest extends TestCase
                 $table->string('original_name', 255)->nullable();
                 $table->string('mime_type', 120)->nullable();
                 $table->unsignedBigInteger('file_size')->nullable();
+                $table->unsignedInteger('service_hours')->nullable();
                 $table->char('sha256_hash', 64)->nullable();
                 $table->text('notes')->nullable();
                 $table->string('status', 20)->default('submitted');
@@ -971,6 +1376,58 @@ class CommunityServiceAssignmentTest extends TestCase
                 $table->timestamp('reviewed_at')->nullable();
                 $table->text('review_remarks')->nullable();
                 $table->timestamp('submitted_at')->nullable();
+            },
+            'prohibited_clothing_service_obligations' => function (Blueprint $table): void {
+                $table->bigIncrements('obligation_id');
+                $table->unsignedBigInteger('user_id')->index();
+                $table->string('student_number')->nullable()->index();
+                $table->unsignedInteger('hours_outstanding')->default(0);
+                $table->string('status', 20)->default('open')->index();
+                $table->unsignedBigInteger('record_id')->nullable()->index();
+                $table->timestamp('completed_at')->nullable();
+                $table->unsignedBigInteger('completed_by_admin_id')->nullable();
+                $table->timestamp('reopened_at')->nullable();
+                $table->unsignedBigInteger('reopened_by_admin_id')->nullable();
+                $table->unsignedBigInteger('merged_into_obligation_id')->nullable();
+                $table->unsignedInteger('merged_hours')->default(0);
+                $table->timestamps();
+            },
+            'prohibited_clothing_service_offenses' => function (Blueprint $table): void {
+                $table->bigIncrements('event_id');
+                $table->unsignedBigInteger('violation_id')->unique();
+                $table->unsignedBigInteger('user_id')->index();
+                $table->unsignedBigInteger('obligation_id')->index();
+                $table->unsignedInteger('offense_number');
+                $table->unsignedInteger('hours_added');
+                $table->unsignedInteger('balance_after');
+                $table->timestamp('created_at')->nullable();
+            },
+            'prohibited_clothing_service_obligation_events' => function (Blueprint $table): void {
+                $table->bigIncrements('event_id');
+                $table->unsignedBigInteger('obligation_id')->index();
+                $table->unsignedBigInteger('user_id')->index();
+                $table->string('event_type', 32);
+                $table->unsignedInteger('hours')->default(0);
+                $table->unsignedBigInteger('related_obligation_id')->nullable();
+                $table->unsignedBigInteger('admin_id')->nullable();
+                $table->timestamp('created_at')->nullable();
+            },
+            'violation_correction_requests' => function (Blueprint $table): void {
+                $table->increments('request_id');
+                $table->unsignedBigInteger('violation_id');
+                $table->unsignedBigInteger('original_violation_id')->nullable();
+                $table->string('student_number', 50);
+                $table->unsignedBigInteger('requested_violation_type_id')->nullable();
+                $table->dateTime('requested_violation_date')->nullable();
+                $table->text('requested_description')->nullable();
+                $table->text('reason')->nullable();
+                $table->json('deletion_evidence')->nullable();
+                $table->string('request_type', 20)->nullable();
+                $table->string('status', 20)->default('pending');
+                $table->unsignedBigInteger('reviewed_by_admin_id')->nullable();
+                $table->dateTime('reviewed_at')->nullable();
+                $table->text('review_remarks')->nullable();
+                $table->timestamps();
             },
             'notifications_tbl' => function (Blueprint $table): void {
                 $table->increments('notification_id');

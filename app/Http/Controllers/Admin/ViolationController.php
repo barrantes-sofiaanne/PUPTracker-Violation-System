@@ -26,6 +26,8 @@ use App\Models\StudentSanctionRecord;
 use App\Models\AuditLog;
 use App\Models\EvidenceSecurityEvent;
 use App\Services\EvidenceSecurityService;
+use App\Services\OffenseNumberService;
+use App\Services\ProhibitedClothingServiceBalanceService;
 
 class ViolationController extends Controller
 {
@@ -294,24 +296,49 @@ $students = User::with([
         }
 
         $adminId = Auth::guard('admin')->id();
+        $confirmed = false;
 
-        DB::transaction(function () use ($violation, $adminId): void {
-            $violation->update([
+        DB::transaction(function () use ($violation, $adminId, &$confirmed): void {
+            $lockedViolation = Violation::query()
+                ->whereKey($violation->violation_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (strtolower((string) $lockedViolation->status) !== Violation::STATUS_PENDING) {
+                return;
+            }
+
+            app(OffenseNumberService::class)->lockStudent((int) $lockedViolation->user_id);
+            $lockedViolation->update([
                 'status' => Violation::STATUS_CONFIRMED,
                 'reviewed_by_admin_id' => $adminId,
                 'reviewed_at' => now(),
             ]);
+            app(ProhibitedClothingServiceBalanceService::class)
+                ->processEffectiveViolation($lockedViolation);
+            $confirmed = true;
 
-            $this->notifyViolationOutcome($violation, 'confirmed');
+            // Confirming keeps the row's chronological position. Recompute the
+            // affected student/type sequence (nothing else is touched) so
+            // every module reads the same derived labels.
+            $this->recalculateOffenseSequence($lockedViolation);
+
+            $this->notifyViolationOutcome($lockedViolation, 'confirmed');
 
             AuditLog::create([
                 'actor_type' => 'admin',
                 'actor_id' => $adminId,
                 'action' => 'Confirm Violation',
                 'module' => 'Violations',
-                'description' => 'Confirmed violation #' . $violation->violation_id . ' for student ' . ($violation->student_number ?? 'unknown') . '.',
+                'description' => 'Confirmed violation #' . $lockedViolation->violation_id . ' for student ' . ($lockedViolation->student_number ?? 'unknown') . '.',
             ]);
         });
+
+        if (! $confirmed) {
+            return back()->withErrors([
+                'violation' => 'This violation has already been reviewed.',
+            ]);
+        }
 
         return back()->with('success', 'Violation confirmed and added to the student\'s record.');
     }
@@ -599,10 +626,17 @@ $individualViolations = Violation::with([
                 ->latest('request_date')
                 ->first();
 
-            $sanctionText = strtolower((string) ($disciplinarySanction?->disciplinary_sanction ?? ''));
+            $policy = app(ProhibitedClothingServiceBalanceService::class);
+            $isProhibitedClothing = $policy->appliesToViolation($latest);
+            $outstandingHours = $isProhibitedClothing
+                ? $policy->outstandingHours((int) $latest->user_id)
+                : null;
+            $sanctionText = strtolower((string) ($isProhibitedClothing
+                ? $policy->policySanctionText((int) $records->count())
+                : ($disciplinarySanction?->disciplinary_sanction ?? '')));
             $violationStatus = str_contains($sanctionText, 'warning')
                 ? 'Warning'
-                : ($disciplinarySanction ? 'Sanction' : 'Unknown');
+                : (($isProhibitedClothing || $disciplinarySanction) ? 'Sanction' : 'Unknown');
 
             return [
                 'category' => optional(optional($latest->violationType)->violationCategory)->category_name,
@@ -616,7 +650,12 @@ $individualViolations = Violation::with([
                 'remarks' => $records->count() > 1
                     ? '(Multiple instances - see log)'
                     : ($latest->description ?: '-'),
-                'sanction' => $disciplinarySanction?->disciplinary_sanction ?? '-',
+                'sanction' => $isProhibitedClothing
+                    ? ((int) $records->count() === 1
+                        ? 'Warning Only'
+                        : $outstandingHours . ' Hours Outstanding')
+                    : ($disciplinarySanction?->disciplinary_sanction ?? '-'),
+                'outstanding_hours' => $outstandingHours,
                 'total' => $records->count(),
             ];
         })
@@ -817,6 +856,19 @@ $previousCount = Violation::where(
         $offenseLevel = $this->formatOffenseLevel(
             $currentOffenseNumber
         );
+        $offenseNumber = app(\App\Services\OffenseNumberService::class)->currentOffenseNumber(
+            (int) $request->user_id,
+            (int) $violationType->violation_type_id
+        ) + 1;
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+        if ($policy->appliesToType($violationType)) {
+            $offenseNumber = $policy->effectiveOffenseNumber(
+                (int) $request->user_id,
+                (int) $violationType->violation_type_id
+            ) + 1;
+            $offenseLevel = app(OffenseNumberService::class)
+                ->formatOffenseLevel($offenseNumber);
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -845,6 +897,13 @@ $previousCount = Violation::where(
             ->first();
         }
 
+        if ($policy->appliesToType($violationType)) {
+            $sanction = $policy->configuredSanction(
+                (int) $violationType->violation_type_id,
+                $offenseNumber
+            );
+        }
+
         return response()->json([
 
            'category' => optional(
@@ -857,9 +916,11 @@ $previousCount = Violation::where(
 
             'offense_level' => $offenseLevel,
 
-            'sanction' => $sanction
-                ? $sanction->disciplinary_sanction
-                : 'No disciplinary sanction configured.'
+            'sanction' => $policy->appliesToType($violationType)
+                ? $policy->policySanctionText($offenseNumber)
+                : ($sanction
+                    ? $sanction->disciplinary_sanction
+                    : 'No disciplinary sanction configured.')
 
         ]);
     }
@@ -998,6 +1059,9 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
                 'reviewed_by_admin_id' => Auth::guard('admin')->id(),
                 'reviewed_at' => now(),
             ]);
+
+            app(ProhibitedClothingServiceBalanceService::class)
+                ->processEffectiveViolation($violation);
 
             // Persist any captured/uploaded evidence using the existing
             // evidence subsystem (private storage, evidence codes, security

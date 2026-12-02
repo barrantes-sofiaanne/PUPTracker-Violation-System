@@ -49,21 +49,20 @@ document.addEventListener("DOMContentLoaded", function () {
 
         e.preventDefault();
 
-        // The View Record buttons now identify students by user_id.
-        // Student numbers are optional and may legitimately be NULL.
-        const userId = button.dataset.userId;
+        const studentNumber = button.dataset.studentNumber;
 
-        if (!userId) {
+        if (!studentNumber) {
             console.error(
-                "View Record button is missing data-user-id:",
+                "View Record button is missing data-student-number:",
                 button,
             );
 
             content.innerHTML = `
-                <div class="alert alert-danger">
-                    Unable to identify this student's account. Please refresh the page and try again.
-                </div>
-            `;
+            <div class="alert alert-danger">
+                Unable to identify this student's record.
+                Please refresh the page and try again.
+            </div>
+        `;
 
             modal.show();
             return;
@@ -72,7 +71,8 @@ document.addEventListener("DOMContentLoaded", function () {
         modal.show();
 
         loadStudentHistory(
-            window.ViolationRoutes.studentHistory + encodeURIComponent(userId),
+            window.ViolationRoutes.studentHistory +
+                encodeURIComponent(studentNumber),
         );
     });
 

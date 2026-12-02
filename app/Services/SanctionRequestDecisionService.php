@@ -7,6 +7,7 @@ use App\Models\DisciplinarySanction;
 use App\Models\SanctionRequest;
 use App\Models\StudentSanctionRecord;
 use App\Models\Violation;
+use App\Services\ProhibitedClothingServiceBalanceService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -71,18 +72,30 @@ class SanctionRequestDecisionService
                     ->orderByDesc('violation_id')
                     ->first();
 
-                $offenseLevel = app(OffenseNumberService::class)
-                    ->currentOffenseLevel(
+                $prohibitedClothing = app(ProhibitedClothingServiceBalanceService::class);
+                $offenseNumber = $prohibitedClothing->appliesToType($violationType)
+                    ? $prohibitedClothing->effectiveOffenseNumber(
+                        (int) $student->user_id,
+                        (int) $violationType->violation_type_id
+                    )
+                    : app(OffenseNumberService::class)->currentOffenseNumber(
                         (int) $student->user_id,
                         (int) $violationType->violation_type_id
                     );
+                $offenseLevel = app(OffenseNumberService::class)
+                    ->formatOffenseLevel($offenseNumber);
 
-                $assignedSanction = DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
-                    ->where('offense_level', $offenseLevel)
-                    ->first()
-                    ?? DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
-                    ->orderBy('disciplinary_sanction_id')
-                    ->first();
+                $assignedSanction = $prohibitedClothing->appliesToType($violationType)
+                    ? $prohibitedClothing->configuredSanction(
+                        (int) $violationType->violation_type_id,
+                        $offenseNumber
+                    )
+                    : (DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
+                        ->where('offense_level', $offenseLevel)
+                        ->first()
+                        ?? DisciplinarySanction::where('violation_type_id', $violationType->violation_type_id)
+                            ->orderBy('disciplinary_sanction_id')
+                            ->first());
 
                 // Warning-level violations do not require a formal sanction.
                 // Refuse to move one into a StudentSanctionRecord. Throwing
@@ -104,7 +117,26 @@ class SanctionRequestDecisionService
                 // Student-Assistance Service instruction) are assigned directly
                 // and must not be approved as student-requested sanctions.
                
-                if ($decision === self::DECISION_APPROVED && $latestViolation) {
+                if ($decision === self::DECISION_APPROVED
+                    && $latestViolation
+                    && $prohibitedClothing->appliesToType($violationType)) {
+                    $record = $prohibitedClothing->assignRecord(
+                        $student,
+                        $latestViolation,
+                        $assignedSanction,
+                        [
+                            'assigned_by_admin_id' => null,
+                            'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
+                            'date_assigned' => now(),
+                        ]
+                    );
+
+                    if (! $record) {
+                        throw ValidationException::withMessages([
+                            'sanction_request' => 'No outstanding Prohibited Clothing service obligation is available to assign.',
+                        ]);
+                    }
+                } elseif ($decision === self::DECISION_APPROVED && $latestViolation) {
                     $pendingRecord = StudentSanctionRecord::where('student_number', $student->student_number)
                         ->where('violation_id', $latestViolation->violation_id)
                         ->where(function ($q) {

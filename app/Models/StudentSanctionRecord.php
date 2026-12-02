@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int|null $violation_id
  * @property int|null $assigned_sanction_id
  * @property int|null $assigned_by_admin_id
- * @property string|null $status            Pending | In Progress | Overdue | Completed
+ * @property string|null $status            Pending | In Progress | Overdue | Completed | Merged
  * @property \Illuminate\Support\Carbon|null $deadline_date
  * @property string|null $designated_office Office where Community/Campus Service is rendered (service sanctions only)
  * @property \Illuminate\Support\Carbon|null $starting_date   Date the student is authorized to start the service (service sanctions only)
@@ -38,6 +38,7 @@ class StudentSanctionRecord extends Model
     public const STATUS_IN_PROGRESS = 'In Progress';
     public const STATUS_OVERDUE = 'Overdue';
     public const STATUS_COMPLETED = 'Completed';
+    public const STATUS_MERGED = 'Merged';
 
     /**
      * Shown to the student IN PLACE of the Proof of Completion upload for
@@ -67,6 +68,7 @@ class StudentSanctionRecord extends Model
         'starting_date',
         'date_assigned',
         'date_completed',
+        'cumulative_service_hours',
         'proof_path',
         'proof_access_key',
         'proof_original_name',
@@ -113,7 +115,10 @@ class StudentSanctionRecord extends Model
      */
     public function getIsOpenAttribute(): bool
     {
-        return strcasecmp((string) $this->status, self::STATUS_COMPLETED) !== 0;
+        return ! in_array(strtolower(trim((string) $this->status)), [
+            strtolower(self::STATUS_COMPLETED),
+            strtolower(self::STATUS_MERGED),
+        ], true);
     }
 
     /**
@@ -154,7 +159,31 @@ class StudentSanctionRecord extends Model
      */
     public function getSanctionTextAttribute(): string
     {
+        if ($this->cumulative_service_hours !== null
+            && $this->is_prohibited_clothing_service
+            && (int) $this->cumulative_service_hours > 0) {
+            return 'Community service ' . (int) $this->cumulative_service_hours . ' hours';
+        }
+
         return (string) optional($this->assignedSanction)->disciplinary_sanction;
+    }
+
+    public function getIsProhibitedClothingServiceAttribute(): bool
+    {
+        return app(\App\Services\ProhibitedClothingServiceBalanceService::class)
+            ->appliesToViolation($this->violation);
+    }
+
+    public function getProhibitedClothingOffenseNumberAttribute(): ?int
+    {
+        return app(\App\Services\ProhibitedClothingServiceBalanceService::class)
+            ->offenseNumberForRecord($this);
+    }
+
+    public function getOutstandingServiceHoursAttribute(): int
+    {
+        return app(\App\Services\ProhibitedClothingServiceBalanceService::class)
+            ->outstandingHoursForRecord((int) $this->record_id);
     }
 
     /**
@@ -221,6 +250,13 @@ class StudentSanctionRecord extends Model
      */
     public function getRequiredHoursAttribute(): ?int
     {
+        if ($this->cumulative_service_hours !== null
+            && $this->is_prohibited_clothing_service) {
+            $hours = (int) $this->cumulative_service_hours;
+
+            return $hours > 0 ? $hours : null;
+        }
+
         if (! preg_match('/\b(\d{1,3})\s*(?:hours?|hrs?)\b/i', $this->sanction_text, $matches)) {
             return null;
         }

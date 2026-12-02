@@ -519,6 +519,14 @@
                                                 </div>
 
                                             @endif
+                                            @if($record->is_prohibited_clothing_service)
+                                                <div class="small fw-semibold mt-1">
+                                                    Offense: {{ $record->prohibited_clothing_offense_number
+                                                        ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number)
+                                                        : '—' }}
+                                                    · {{ $record->outstanding_service_hours }} Hours Outstanding
+                                                </div>
+                                            @endif
 
                                         </td>
 
@@ -528,7 +536,7 @@
 
                                             @php
 
-                                                $isOpen = strcasecmp((string) $record->status, 'Completed') !== 0;
+                                                $isOpen = $record->is_open;
 
                                                 $isOverdue = $isOpen && $record->deadline_date && $record->deadline_date->isPast();
 
