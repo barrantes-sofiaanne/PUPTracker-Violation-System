@@ -371,3 +371,4 @@ public function resubmissions(): HasMany
         'violation_id'
     )->latest('violation_id');
 }
+}
