@@ -1727,7 +1727,8 @@ document.addEventListener("DOMContentLoaded", function () {
             "hour",
         )}:${get("minute")}`;
 
-        if (violationDateInput.value !== value) {
+        // Set the current Philippine date/time only when no date has been selected.
+        if (!violationDateInput.value) {
             violationDateInput.value = value;
         }
     };

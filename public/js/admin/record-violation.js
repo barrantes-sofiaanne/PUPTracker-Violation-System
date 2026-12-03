@@ -1676,7 +1676,8 @@ document.addEventListener("DOMContentLoaded", function () {
             "hour",
         )}:${get("minute")}`;
 
-        if (violationDateInput.value !== value) {
+        // Set the current Philippine date/time only when no date has been selected.
+        if (!violationDateInput.value) {
             violationDateInput.value = value;
         }
     };
@@ -2080,16 +2081,7 @@ document.addEventListener("DOMContentLoaded", function () {
         const studentNumber =
             document.getElementById("selectedStudentId").value;
         const violationTypeId = document.getElementById("violationType").value;
-        const now = new Date();
-        const localDateTime = new Date(
-            now.getTime() - now.getTimezoneOffset() * 60000,
-        )
-            .toISOString()
-            .slice(0, 16);
-
-        const violationDate = localDateTime;
-
-        document.getElementById("violationDate").value = violationDate;
+        const violationDate = document.getElementById("violationDate").value;
         const description = document.getElementById("description").value.trim();
 
         if (
