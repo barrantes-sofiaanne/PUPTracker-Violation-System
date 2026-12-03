@@ -184,30 +184,44 @@ return new class extends Migration
         $this->ensureUserIdForeignKey($tableName, $foreignKeyName);
     }
 
-    private function forceMatchingUserIdType(string $tableName): void
-    {
-        $usersColumn = collect(Schema::getColumns(self::USERS))
-            ->firstWhere('name', 'user_id');
+private function forceMatchingUserIdType(string $tableName): void
+{
+    $usersColumn = collect(Schema::getColumns(self::USERS))
+        ->firstWhere('name', 'user_id');
 
-        $type = $this->columnDefinition($usersColumn);
+    $type = $this->columnDefinition($usersColumn);
 
-        if ($type === null) {
-            return;
-        }
-
-        if (DB::getDriverName() === 'mysql') {
-            DB::statement(
-                'ALTER TABLE `' . str_replace('`', '``', $tableName) . '` MODIFY `user_id` ' . $type . ' NULL'
-            );
-
-            return;
-        }
-
-        // Portable fallback: Laravel recreates the column with the given type.
-        Schema::table($tableName, function (Blueprint $table) use ($type): void {
-            $table->{$this->blueprintMethod($type)}('user_id')->nullable()->change();
-        });
+    if ($type === null) {
+        return;
     }
+
+    if (DB::getDriverName() === 'mysql') {
+        // MySQL accepts INT NULL or INT UNSIGNED NULL.
+        // SIGNED is the default, so do not prepend the word "signed".
+        $sqlType = preg_replace('/^signed\s+/i', '', $type);
+
+        if (str_starts_with(strtolower($sqlType), 'unsigned ')) {
+            $sqlType = preg_replace('/^unsigned\s+/i', '', $sqlType)
+                . ' UNSIGNED';
+        }
+
+        $safeTableName = str_replace('`', '``', $tableName);
+
+        DB::statement(
+            "ALTER TABLE `{$safeTableName}` MODIFY `user_id` {$sqlType} NULL"
+        );
+
+        return;
+    }
+
+    // Portable fallback for SQLite and other supported drivers.
+    Schema::table($tableName, function (Blueprint $table) use ($type): void {
+        $table->{$this->blueprintMethod($type)}('user_id')
+            ->nullable()
+            ->change();
+    });
+}
+
 
     private function ensureUserIdForeignKey(string $tableName, string $foreignKeyName): void
     {
