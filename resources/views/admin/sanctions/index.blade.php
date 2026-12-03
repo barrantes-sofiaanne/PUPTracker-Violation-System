@@ -1033,55 +1033,20 @@
                 </form>
             </div>
 
-<div class="modal-footer admin-modal-footer d-flex flex-column align-items-stretch gap-3">
-<form
-    id="declineSanctionRequestForm"
-    method="POST"
-    class="me-auto"
->
-    @csrf
-
-    <div class="mb-3">
-        <label
-            for="declineRequestReason"
-            class="form-label fw-semibold"
-        >
-            Reason for Declining
-            <span class="text-danger">*</span>
-        </label>
-
-        <textarea
-            id="declineRequestReason"
-            name="decline_reason"
-            class="form-control"
-            rows="3"
-            minlength="5"
-            maxlength="2000"
-            placeholder="Explain why this sanction request is being declined..."
-            required
-        ></textarea>
-
-        <small class="text-muted">
-            This reason will be saved and made available to the student.
-        </small>
-    </div>
-
-    <button type="submit" class="admin-btn admin-btn-danger">
-        <i class="bi bi-x-circle me-1"></i>
-        Decline
+<div class="modal-footer admin-modal-footer d-flex flex-column flex-sm-row align-items-stretch align-items-sm-center justify-content-between gap-2">
+    <button type="button" class="admin-btn admin-btn-neutral order-1 order-sm-1" data-bs-dismiss="modal">
+        <i class="bi bi-arrow-left me-1"></i> Close
     </button>
-</form>
 
-
-
-<div class="d-flex gap-2 justify-content-end">
-                    <button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Close</button>
-
-                    <button type="submit" form="approveSanctionRequestForm" class="admin-btn admin-btn-success" id="approveSanctionRequestBtn">Approve & Notify</button>
-
-                </div>
-
-            </div>
+    <div class="d-flex flex-column flex-sm-row gap-2 order-2 order-sm-2 ms-sm-auto">
+        <button type="button" class="admin-btn admin-btn-danger" id="openDeclineReasonBtn">
+            <i class="bi bi-x-circle me-1"></i> Decline Request
+        </button>
+        <button type="submit" form="approveSanctionRequestForm" class="admin-btn admin-btn-success" id="approveSanctionRequestBtn">
+            <i class="bi bi-check-circle me-1"></i> Approve & Notify
+        </button>
+    </div>
+</div>
 
         </div>
 
@@ -1090,6 +1055,65 @@
 </div>
 
 
+
+{{-- Decline reason is collected separately to keep the review modal focused. --}}
+<div class="modal fade admin-modal" id="declineSanctionReasonModal" tabindex="-1" aria-labelledby="declineSanctionReasonModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content admin-modal-content">
+            <div class="modal-header admin-modal-header">
+                <h5 class="modal-title admin-modal-title" id="declineSanctionReasonModalLabel">Decline Sanction Request</h5>
+                <button type="button" class="btn-close admin-modal-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form id="declineSanctionRequestForm" method="POST">
+                @csrf
+                <div class="modal-body admin-modal-body">
+                    <div class="alert alert-warning small">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        The student will be notified and can view the reason for this decision.
+                    </div>
+                    <label for="declineRequestReason" class="form-label fw-semibold">
+                        Reason for Declining <span class="text-danger">*</span>
+                    </label>
+                    <textarea id="declineRequestReason" name="decline_reason" class="form-control" rows="4"
+                        minlength="5" maxlength="2000"
+                        placeholder="Explain why this sanction request is being declined..." required></textarea>
+                    <div class="form-text">Provide a clear explanation (at least 5 characters).</div>
+                </div>
+                <div class="modal-footer admin-modal-footer d-flex flex-column flex-sm-row justify-content-between gap-2">
+                    <button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="admin-btn admin-btn-danger">
+                        <i class="bi bi-arrow-right-circle me-1"></i> Continue
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+{{-- Final confirmation prevents accidental declines. --}}
+<div class="modal fade admin-modal" id="confirmDeclineSanctionModal" tabindex="-1" aria-labelledby="confirmDeclineSanctionModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content admin-modal-content">
+            <div class="modal-header admin-modal-header">
+                <h5 class="modal-title admin-modal-title" id="confirmDeclineSanctionModalLabel">Confirm Decline</h5>
+                <button type="button" class="btn-close admin-modal-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body admin-modal-body">
+                <div class="text-center py-2">
+                    <i class="bi bi-exclamation-circle text-danger fs-1"></i>
+                    <p class="fw-semibold mt-3 mb-1">Are you sure you want to decline this request?</p>
+                    <p class="text-muted small mb-0">This action will notify the student and cannot be undone from this screen.</p>
+                </div>
+            </div>
+            <div class="modal-footer admin-modal-footer d-flex flex-column flex-sm-row justify-content-between gap-2">
+                <button type="button" class="admin-btn admin-btn-neutral" id="backToDeclineReasonBtn">Go Back</button>
+                <button type="button" class="admin-btn admin-btn-danger" id="confirmDeclineSanctionBtn">
+                    <i class="bi bi-x-circle me-1"></i> Yes, Decline Request
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
 
 {{-- Reopen completed sanction modal.*
 
@@ -1693,6 +1717,53 @@ document.addEventListener('DOMContentLoaded', function () {
     const declineForm = document.getElementById('declineSanctionRequestForm');
 
     const rejectProofForm = document.getElementById('rejectProofForm');
+    const reviewModalEl = document.getElementById('sanctionRequestReviewModal');
+    const declineReasonModalEl = document.getElementById('declineSanctionReasonModal');
+    const confirmDeclineModalEl = document.getElementById('confirmDeclineSanctionModal');
+    const openDeclineReasonBtn = document.getElementById('openDeclineReasonBtn');
+    const confirmDeclineBtn = document.getElementById('confirmDeclineSanctionBtn');
+    const backToDeclineReasonBtn = document.getElementById('backToDeclineReasonBtn');
+    let declineSubmissionConfirmed = false;
+
+    if (backToDeclineReasonBtn && confirmDeclineModalEl && declineReasonModalEl) {
+        backToDeclineReasonBtn.addEventListener('click', function () {
+            confirmDeclineModalEl.addEventListener('hidden.bs.modal', function reopenReason() {
+                bootstrap.Modal.getOrCreateInstance(declineReasonModalEl).show();
+            }, { once: true });
+            bootstrap.Modal.getOrCreateInstance(confirmDeclineModalEl).hide();
+        });
+    }
+
+    if (openDeclineReasonBtn && declineForm && reviewModalEl && declineReasonModalEl) {
+        openDeclineReasonBtn.addEventListener('click', function () {
+            reviewModalEl.addEventListener('hidden.bs.modal', function showDeclineReason() {
+                bootstrap.Modal.getOrCreateInstance(declineReasonModalEl).show();
+            }, { once: true });
+            bootstrap.Modal.getOrCreateInstance(reviewModalEl).hide();
+        });
+    }
+
+    if (declineForm && declineReasonModalEl && confirmDeclineModalEl) {
+        declineForm.addEventListener('submit', function (event) {
+            if (declineSubmissionConfirmed) return;
+            event.preventDefault();
+            if (!declineForm.reportValidity()) return;
+
+            declineReasonModalEl.addEventListener('hidden.bs.modal', function showFinalConfirmation() {
+                bootstrap.Modal.getOrCreateInstance(confirmDeclineModalEl).show();
+            }, { once: true });
+            bootstrap.Modal.getOrCreateInstance(declineReasonModalEl).hide();
+        });
+    }
+
+    if (confirmDeclineBtn && declineForm) {
+        confirmDeclineBtn.addEventListener('click', function () {
+            declineSubmissionConfirmed = true;
+            confirmDeclineBtn.disabled = true;
+            confirmDeclineBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Declining...';
+            declineForm.submit();
+        });
+    }
 
 const dateInput = document.getElementById('modal_notification_date');
     const today = new Date().toISOString().split('T')[0];
@@ -1770,6 +1841,13 @@ const dateInput = document.getElementById('modal_notification_date');
             approveForm.action = approveUrlTemplate.replace('__REQUEST_ID__', requestId);
 
             declineForm.action = declineUrlTemplate.replace('__REQUEST_ID__', requestId);
+            declineSubmissionConfirmed = false;
+            if (confirmDeclineBtn) {
+                confirmDeclineBtn.disabled = false;
+                confirmDeclineBtn.innerHTML = '<i class="bi bi-x-circle me-1"></i> Yes, Decline Request';
+            }
+            const declineReason = document.getElementById('declineRequestReason');
+            if (declineReason) declineReason.value = '';
 
 
 
