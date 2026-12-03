@@ -27,7 +27,11 @@ class SanctionRequestController extends Controller
 
     public function index()
     {
-        $requests = SanctionRequest::with(['student', 'violationType'])
+        $requests = SanctionRequest::with([
+    'student',
+    'studentByNumber',
+    'violationType'
+])
             ->where('is_active', true)
             ->latest('request_id')
             ->paginate(15);
@@ -37,8 +41,8 @@ class SanctionRequestController extends Controller
 
     public function approve(SanctionRequest $sanctionRequest): RedirectResponse
     {
-        $student = $sanctionRequest->student;
-
+$student = $sanctionRequest->student
+    ?? $sanctionRequest->studentByNumber;
         if (! $student || ! $student->isActiveAccount()) {
             return back()->withErrors([
                 'sanction_request' => 'This sanction cannot be approved because the student account is inactive.',

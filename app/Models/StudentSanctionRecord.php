@@ -58,6 +58,7 @@ class StudentSanctionRecord extends Model
     public $timestamps = false;
 
     protected $fillable = [
+        'user_id',
         'student_number',
         'violation_id',
         'assigned_sanction_id',
@@ -290,14 +291,15 @@ class StudentSanctionRecord extends Model
         );
     }
 
-    public function student(): BelongsTo
-    {
-        return $this->belongsTo(
-            User::class,
-            'student_number',
-            'student_number'
-        );
-    }
+public function student(): BelongsTo
+{
+    return $this->belongsTo(User::class, 'user_id', 'user_id');
+}
+
+public function studentByNumber(): BelongsTo
+{
+    return $this->belongsTo(User::class, 'student_number', 'student_number');
+}
 
     public function completionReviewer(): BelongsTo
     {

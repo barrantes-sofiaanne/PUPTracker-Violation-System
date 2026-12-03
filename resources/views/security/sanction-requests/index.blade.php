@@ -30,8 +30,16 @@
                         @forelse($requests as $request)
                             <tr>
                                 <td>
-                                    <strong>{{ optional($request->student)->student_number }}</strong>
-                                    <div class="text-muted small">{{ optional($request->student)->first_name }} {{ optional($request->student)->last_name }}</div>
+                                    @php
+    $requestStudent = $request->student
+        ?? $request->studentByNumber;
+@endphp
+
+<strong>{{ $requestStudent?->student_number ?? 'No student number' }}</strong>
+<div class="text-muted small">
+    {{ $requestStudent?->first_name }}
+    {{ $requestStudent?->last_name }}
+</div>
                                 </td>
                                 <td>{{ optional($request->violationType)->violation_type ?? 'Unknown' }}</td>
                                 <td>{{ optional($request->created_at)->format('M d, Y h:i A') }}</td>

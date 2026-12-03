@@ -55,8 +55,8 @@ class SanctionRequestDecisionService
         DB::transaction(function () use ($sanctionRequest, $decision, $actorType, $actorId, $officeLabel, $auditActorLabel): void {
             $sanctionRequest->update(['is_active' => false]);
 
-            $student = $sanctionRequest->student;
-            $violationType = $sanctionRequest->violationType;
+$student = $sanctionRequest->student
+    ?? $sanctionRequest->studentByNumber;            $violationType = $sanctionRequest->violationType;
 
             if ($student && ! $student->isActiveAccount()) {
                 throw ValidationException::withMessages([

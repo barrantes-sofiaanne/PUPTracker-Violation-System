@@ -26,18 +26,7 @@ class SanctionRequest extends Model
 
     public $timestamps = false;
 
-  protected $fillable = [
-    'user_id',
-    'student_number',
-    'violation_type_id',
-    'request_date',
-    'is_active',
-    'status',
-    'approved_by_admin_id',
-    'approved_at',
-    'decline_reason',
-'is_resubmission',
-];
+
 
     protected $casts = [
         'is_active' => 'boolean',
@@ -61,21 +50,39 @@ class SanctionRequest extends Model
         );
     }
 
+
+protected $fillable = [
+    'user_id',
+    'student_number',
+    'violation_type_id',
+    'request_date',
+    'is_active',
+    'status',
+    'approved_by_admin_id',
+    'approved_at',
+    'decline_reason',
+    'is_resubmission',
+];
+
 public function student(): BelongsTo
 {
-    return $this->belongsTo(
-        User::class,
-        'user_id',
-        'user_id'
-    );
+    return $this->belongsTo(User::class, 'user_id', 'user_id');
 }
 
 public function studentByNumber(): BelongsTo
 {
-    return $this->belongsTo(
-        User::class,
-        'student_number',
-        'student_number'
+    return $this->belongsTo(User::class, 'student_number', 'student_number');
+}
+
+public function violations()
+{
+    return $this->belongsToMany(
+        Violation::class,
+        'sanction_request_violations_tbl',
+        'request_id',
+        'violation_id',
+        'request_id',
+        'violation_id'
     );
 }
 }
