@@ -166,6 +166,8 @@
 
                                                 data-sanction="{{ e($request->resolved_sanction_description) }}"
 
+                                                data-service-sanction="{{ !empty($request->resolved_is_service_sanction) ? '1' : '0' }}"
+
                                                 data-description="{{ e($request->resolved_violation_description) }}"
 
                                                 data-bs-toggle="modal"
@@ -981,86 +983,54 @@
             </div>
 
             <div class="modal-body admin-modal-body">
-
-                <div class="mb-2"><strong>Student Number:</strong> <span id="requestModalStudent">-</span></div>
-
-                <div class="mb-2"><strong>Violation Type:</strong> <span id="requestModalViolation">-</span></div>
-
-                <div class="mb-3"><strong>Offense Level:</strong> <span id="requestModalOffense">-</span></div>
-
-
-
-                <div class="mb-3">
-
-                    <label class="form-label fw-semibold">Violation Remarks</label>
-
-                    <div class="border rounded p-3 bg-light" id="requestModalDescription"></div>
-
-                </div>
-
-
-
-                <div class="mb-3">
-
-                    <label class="form-label fw-semibold">Sanction Details</label>
-
-                    <div class="border rounded p-3 bg-light" id="requestModalSanction"></div>
-
-                </div>
-
-
-
-                <form id="approveSanctionRequestForm" method="POST" class="mb-2">
-
-                    @csrf
-
-                   <label for="modal_notification_date"
-       class="form-label fw-semibold">
-    Date Assigned (shown in Student Sanction Record)
-</label>
-
-<input
-    type="date"
-    id="modal_notification_date"
-    name="notification_date"
-    class="form-control"
-    required
->
-
-                    <small class="text-muted">The selected date will be shown in the student's Sanction Record tab.</small>
-
-                    <label for="modal_deadline_date" class="form-label fw-semibold mt-3">Deadline (if needed)</label>
-
-                    <input type="date" id="modal_deadline_date" name="deadline_date" class="form-control">
-
-                    <small class="text-muted">Optional completion deadline shown to the student.</small>
-
-
-
-                    {{-- Community Service / Campus Service assignment fields.*
-
-                            Hidden by default; the modal shows and requires them only*
-
-                            when the reviewed sanction is a service sanction. --}}
-
-                    <div id="serviceAssignmentFields" class="d-none">
-
-                        <label for="modal_designated_office" class="form-label fw-semibold mt-3">Designated Office <span class="text-danger">\*</span></label>
-
-                        <input type="text" id="modal_designated_office" name="designated_office" class="form-control" placeholder="e.g. Office of Student Affairs" maxlength="255" disabled>
-
-                        <small class="text-muted">Office where the student will render the service.</small>
-
-                        <label for="modal_starting_date" class="form-label fw-semibold mt-3">Starting Date <span class="text-danger">\*</span></label>
-
-                        <input type="date" id="modal_starting_date" name="starting_date" class="form-control" disabled>
-
-                        <small class="text-muted">Date the student is authorized to start rendering the service.</small>
-
+                <div class="rounded-3 border bg-light-subtle p-3 mb-3">
+                    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+                        <div><div class="small text-muted text-uppercase fw-semibold">Student</div><div class="fw-semibold fs-6" id="requestModalStudent">-</div></div>
+                        <span class="badge text-bg-light border" id="requestModalOffense">-</span>
                     </div>
-
+                    <div class="small text-muted">Violation Type</div><div class="fw-semibold" id="requestModalViolation">-</div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold mb-2">Incident Details</label>
+                    <div class="border rounded-3 p-3 bg-white small" id="requestModalDescription" style="max-height: 180px; overflow-y: auto; white-space: pre-wrap;">No remarks recorded.</div>
+                    <div class="form-text">For consolidated Dress Code requests, this section lists each linked confirmed incident.</div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold mb-2">Sanction Summary</label>
+                    <div class="border rounded-3 p-3 bg-light" id="requestModalSanction">No matching sanction is configured yet.</div>
+                    <div id="requestModalServiceNotice" class="alert alert-info py-2 px-3 mt-2 mb-0 d-none small">
+                        <i class="bi bi-info-circle me-1"></i>This request follows the service-assignment workflow. Enter the office and authorized starting date before approval.
+                    </div>
+                </div>
+                <form id="approveSanctionRequestForm" method="POST" class="border rounded-3 p-3 bg-light-subtle">
+                    @csrf
+                    <div class="fw-semibold mb-3"><i class="bi bi-calendar-check me-2"></i>Assignment Schedule</div>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="modal_notification_date" class="form-label fw-semibold">Date Assigned <span class="text-danger">*</span></label>
+                            <input type="date" id="modal_notification_date" name="notification_date" class="form-control" required>
+                            <div class="form-text">Date shown in the student's Sanction Record.</div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="modal_deadline_date" class="form-label fw-semibold">Completion Deadline</label>
+                            <input type="date" id="modal_deadline_date" name="deadline_date" class="form-control">
+                            <div class="form-text">Optional deadline for completing the sanction.</div>
+                        </div>
+                    </div>
+                    <div id="serviceAssignmentFields" class="d-none border-top mt-3 pt-3">
+                        <div class="fw-semibold mb-3"><i class="bi bi-building me-2"></i>Service Assignment Details</div>
+                        <div class="mb-3">
+                            <label for="modal_designated_office" class="form-label fw-semibold">Designated Office <span class="text-danger">*</span></label>
+                            <input type="text" id="modal_designated_office" name="designated_office" class="form-control" placeholder="e.g. Office of Student Affairs" maxlength="255" disabled>
+                            <div class="form-text">Office or campus unit where the student must render the assigned service.</div>
+                        </div>
+                        <div>
+                            <label for="modal_starting_date" class="form-label fw-semibold">Starting Date <span class="text-danger">*</span></label>
+                            <input type="date" id="modal_starting_date" name="starting_date" class="form-control" disabled>
+                            <div class="form-text">First date the student is authorized to begin rendering service.</div>
+                        </div>
+                    </div>
                 </form>
-
             </div>
 
 <div class="modal-footer admin-modal-footer d-flex flex-column align-items-stretch gap-3">
@@ -1820,16 +1790,18 @@ const dateInput = document.getElementById('modal_notification_date');
             // required ONLY for those two sanction types.*
 
             const sanctionText = String(button.dataset.sanction || '').toLowerCase();
+            const isServiceSanction =
+                button.dataset.serviceSanction === '1' ||
+                sanctionText.includes('community service') ||
+                sanctionText.includes('campus service') ||
+                sanctionText.includes('student-assistance service') ||
+                sanctionText.includes('student assistance service');
 
-const isServiceSanction =
-
-    sanctionText.includes('community service') ||
-
-    sanctionText.includes('campus service') ||
-
-    sanctionText.includes('student-assistance service') ||
-
-    sanctionText.includes('student assistance service');            const serviceWrap = document.getElementById('serviceAssignmentFields');
+            const serviceWrap = document.getElementById('serviceAssignmentFields');
+            const serviceNotice = document.getElementById('requestModalServiceNotice');
+            if (serviceNotice) {
+                serviceNotice.classList.toggle('d-none', !isServiceSanction);
+            }
 
             if (serviceWrap) {
 

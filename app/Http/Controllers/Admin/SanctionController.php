@@ -166,6 +166,16 @@ class SanctionController extends Controller
             );
             $request->setAttribute('resolved_sanction_description', $sanctionDescription);
 
+            // Consolidated Prohibited Clothing requests always follow the
+            // Community/Campus Service assignment workflow. Their displayed
+            // sanction text is an hours balance, not the configured sanction
+            // wording, so text matching alone is insufficient.
+            $request->setAttribute(
+                'resolved_is_service_sanction',
+                $policy->appliesToType($request->violationType)
+                    || $this->isServiceSanctionText((string) ($assignedSanction?->disciplinary_sanction ?? ''))
+            );
+
             return $request;
         });
 
@@ -234,7 +244,10 @@ class SanctionController extends Controller
             now()->startOfDay()
         );
 
-        $isServiceSanction = $this->isServiceSanctionText($assignedSanction?->disciplinary_sanction);
+        // Dress Code / Prohibited Clothing is a service sanction even when
+        // the review summary displays only its cumulative outstanding hours.
+        $isServiceSanction = $isProhibitedClothing
+            || $this->isServiceSanctionText((string) ($assignedSanction?->disciplinary_sanction ?? ''));
         $outstandingServiceHours = $isProhibitedClothing
             ? $policy->outstandingHours($studentId)
             : null;
@@ -277,7 +290,10 @@ class SanctionController extends Controller
             $student,
             (int) $sanctionRequest->violation_type_id
         );
-        $isServiceSanction = $this->isServiceSanctionText(
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+        $isServiceSanction = $policy->appliesToType(
+            ViolationType::query()->find((int) $sanctionRequest->violation_type_id)
+        ) || $this->isServiceSanctionText(
             (string) ($resolvedSanction?->disciplinary_sanction ?? '')
         );
 
