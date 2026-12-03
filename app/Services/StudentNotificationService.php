@@ -120,6 +120,7 @@ if (
         $this->sendDecisionEmail(
             notification: $notification,
             studentNumber: $studentNumber,
+            userId: $ownerId,
         );
     } catch (\Throwable $e) {
         Log::warning('Failed to send student notification email', [
@@ -268,9 +269,17 @@ return match ($notification->target_type) {
  */
 private function sendDecisionEmail(
     Notification $notification,
-    string $studentNumber
+    string $studentNumber,
+    ?int $userId = null
 ): void {
-    $student = User::query()
+    // Account id is authoritative; the student number is display data and may
+    // be NULL for IDP-created accounts. Resolve by id first so those students
+    // still receive decision emails when they have a valid email address.
+    $student = $userId !== null
+        ? User::query()->where('user_id', $userId)->first()
+        : null;
+
+    $student ??= User::query()
         ->where('student_number', $studentNumber)
         ->first();
 

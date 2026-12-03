@@ -251,6 +251,13 @@ class ProhibitedClothingServiceBalanceService
             'cumulative_service_hours' => (int) $obligation->hours_outstanding,
         ]);
 
+        // Identity is users_tbl.user_id; never rely on a possibly-NULL
+        // student_number. Stamp the owning account so the record stays linked
+        // to the student even when the number has not been assigned yet.
+        if (StudentSanctionRecord::supportsUserId()) {
+            $values['user_id'] = (int) $student->user_id;
+        }
+
         if ($record) {
             $record->update($values);
         } else {

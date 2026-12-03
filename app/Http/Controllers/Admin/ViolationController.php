@@ -316,6 +316,13 @@ $students = User::with([
             ]);
             app(ProhibitedClothingServiceBalanceService::class)
                 ->processEffectiveViolation($lockedViolation);
+
+            // A newly confirmed Prohibited Clothing violation joins the
+            // student's existing consolidated request instead of opening a
+            // second one.
+            app(\App\Services\ProhibitedClothingSanctionRequestService::class)
+                ->attachNewlyConfirmedViolation($lockedViolation);
+
             $confirmed = true;
 
             // Offense labels are derived from effective violations when read;
@@ -1090,6 +1097,12 @@ $exists = Violation::where(function ($query) use ($validated) {
             app(ProhibitedClothingServiceBalanceService::class)
                 ->processEffectiveViolation($violation);
 
+            // A newly confirmed Prohibited Clothing violation joins the
+            // student's existing consolidated request instead of opening a
+            // second one.
+            app(\App\Services\ProhibitedClothingSanctionRequestService::class)
+                ->attachNewlyConfirmedViolation($violation);
+
             // Persist any captured/uploaded evidence using the existing
             // evidence subsystem (private storage, evidence codes, security
             // events). Runs inside the same transaction so a storage failure
@@ -1104,12 +1117,13 @@ $exists = Violation::where(function ($query) use ($validated) {
             // Notify the student about the recorded violation (target-aware).
             try {
                 app(\App\Services\StudentNotificationService::class)->create(
-                    studentNumber: $validated['student_number'],
+                    studentNumber: $validated['student_number'] ?? null,
                     type: 'violation',
                     title: 'Violation Notice',
                     message: 'A violation has been recorded against your record: ' . $violationType->violation_type . '. Please review your Student Record.',
                     targetType: 'violation',
                     targetId: (int) $violation->violation_id,
+                    userId: (int) $violation->user_id,
                 );
             } catch (\Throwable $e) {
                 // Notification must never break the violation recording.

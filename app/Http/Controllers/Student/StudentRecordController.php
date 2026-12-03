@@ -44,25 +44,19 @@ class StudentRecordController extends Controller
     ->orderBy('violation_type')
     ->get();
 
-$pendingCorrectionRequests = ViolationCorrectionRequest::where(
-    'student_number',
-    $user->student_number
-)
+$pendingCorrectionRequests = ViolationCorrectionRequest::ownedBy($user)
     ->where('status', ViolationCorrectionRequest::STATUS_PENDING)
     ->get()
     ->keyBy('violation_id');
 
-$assignedSanctionViolationIds = StudentSanctionRecord::where(
-    'student_number',
-    $user->student_number
-)
+$assignedSanctionViolationIds = StudentSanctionRecord::ownedBy($user)
     ->whereNotNull('violation_id')
     ->pluck('violation_id')
     ->mapWithKeys(fn ($id) => [(int) $id => true])
     ->all();
 
 // Latest request for each violation type drives the status shown in the log.
-$sanctionRequestsByType = SanctionRequest::where('student_number', $user->student_number)
+$sanctionRequestsByType = SanctionRequest::ownedBy($user)
     ->whereNotNull('violation_type_id')
     // An active request must take priority over any older inactive request.
     ->orderByDesc('is_active')
@@ -182,19 +176,13 @@ $violationsQuery = Violation::with([
 
 $violationSummary = [];
 
-$activeRequests = SanctionRequest::where(
-    'student_number',
-    $user->student_number
-)
+$activeRequests = SanctionRequest::ownedBy($user)
 ->where('is_active', 1)
 ->pluck('violation_type_id')
 ->map(fn ($value) => (string) $value)
 ->toArray();
 
-$approvedRequests = SanctionRequest::where(
-    'student_number',
-    $user->student_number
-)
+$approvedRequests = SanctionRequest::ownedBy($user)
 ->where('is_active', 0)
 ->where('status', 'Approved')
 ->pluck('violation_type_id')
@@ -206,7 +194,7 @@ $approvedRequests = SanctionRequest::where(
 // belongs in the Sanction Record tab only and must NOT be re-requestable
 // (including after the sanction has been completed).
 $assignedSanctionTypeKeys = StudentSanctionRecord::with('violation')
-    ->where('student_number', $user->student_number)
+    ->ownedBy($user)
     ->get()
     ->flatMap(function ($record) {
 $resolvedType = $record->violation?->resolvedViolationType();
@@ -245,20 +233,17 @@ $candidates = array_filter([
     return false;
 };
 
-// Group ONLY administrator-confirmed violations by violation type.
-// The Student Record must never expose a pending/unconfirmed violation.
-// Warning-only violations, or violation types that already entered the
-// sanction workflow, are removed from the Summary table.
+// Group the student's violations by violation type. Pending and confirmed
+// rows are BOTH shown: pending rows render a "Pending Confirmation" badge and
+// are never treated as sanctionable, while only confirmed rows count toward an
+// offense or a sanction. Denied/deleted rows remain hidden.
 $groupedViolations = Violation::with([
         'violationType.violationCategory',
         'violationType.disciplinarySanctions',
         'evidence',
     ])
-    ->where('user_id', $user->user_id)
-    // Only Administrator-confirmed violations are eligible for the
-    // student-facing Summary by Violation. Pending/denied/unconfirmed
-    // records must remain invisible to the student.
-    ->where('status', Violation::STATUS_CONFIRMED)
+    ->ownedBy($user)
+    ->notDenied()
     ->get()
     ->groupBy(function ($violation) {
         $resolvedType = $violation->resolvedViolationType();
@@ -311,11 +296,17 @@ foreach ($groupedViolations as $records) {
         ? isset($assignedSanctionViolationIds[$correctionViolation->violation_id])
         : false;
 
-    // There are no pending records in this student-facing collection.
-    // Every Summary row therefore represents at least one confirmed violation.
-    $first = $effectiveRecords->first();
+    // Resolve the violation type from the newest visible record. A type with
+    // only pending rows still produces a summary row (showing the "Pending
+    // Confirmation" badge), so fall back to the pending set when nothing is
+    // confirmed yet.
+    $first = $effectiveRecords->isNotEmpty()
+        ? $effectiveRecords->first()
+        : $pendingRecords->first();
+
+    // Offense count uses effective (confirmed) rows only.
     $count = $effectiveRecords->count();
-    $resolvedType = $first->resolvedViolationType();
+    $resolvedType = $first?->resolvedViolationType();
 
     // The offense label is derived from the FULL eligible sequence for this
     // student/type (pending reservations included), while this student-facing
@@ -466,10 +457,7 @@ $sanctionRecords = StudentSanctionRecord::with([
     'assignedSanction',
     'completionReviewer',
 ])
-->where(
-    'student_number',
-    $user->student_number
-)
+->ownedBy($user)
 ->orderByDesc('date_assigned')
 ->get();
 
@@ -519,19 +507,30 @@ public function requestSanction(Request $request)
         ], 422);
     }
 
+    $consolidation = app(\App\Services\ProhibitedClothingSanctionRequestService::class);
+    $policy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
+    $isProhibitedClothing = $consolidation->supports($violationType);
+
     /*
-     * Only confirmed/effective violations can be included in a sanction request.
-     * resolvedViolationType() is used because older records may have the type
-     * stored in violation_type instead of violation_type_id.
+     * Only confirmed/effective violations can be included in a sanction
+     * request. For the consolidated Prohibited Clothing policy this means
+     * the confirmed violations that have not already been settled by an
+     * approved request — already-processed rows must never be re-linked.
      */
-    $eligibleViolations = Violation::where('user_id', $user->user_id)
-        ->effective()
-        ->get()
-        ->filter(function ($violation) use ($typeId) {
-            return (int) ($violation->resolvedViolationType()?->violation_type_id ?? 0)
-                === $typeId;
-        })
-        ->values();
+    if ($isProhibitedClothing) {
+        $eligibleViolations = $consolidation->groupableViolations($user, $typeId);
+    } else {
+        // resolvedViolationType() is used because older records may have the
+        // type stored in violation_type instead of violation_type_id.
+        $eligibleViolations = Violation::ownedBy($user)
+            ->effective()
+            ->get()
+            ->filter(function ($violation) use ($typeId) {
+                return (int) ($violation->resolvedViolationType()?->violation_type_id ?? 0)
+                    === $typeId;
+            })
+            ->values();
+    }
 
     if ($eligibleViolations->isEmpty()) {
         return response()->json([
@@ -550,8 +549,7 @@ public function requestSanction(Request $request)
         ->map(fn ($id) => (int) $id)
         ->all();
 
-    $hasPendingCorrectionOrDeletion = ViolationCorrectionRequest::query()
-        ->where('student_number', $user->student_number)
+    $hasPendingCorrectionOrDeletion = ViolationCorrectionRequest::ownedBy($user)
         ->where('status', ViolationCorrectionRequest::STATUS_PENDING)
         ->whereIn('violation_id', $eligibleViolationIds)
         ->exists();
@@ -577,24 +575,36 @@ public function requestSanction(Request $request)
         ], 422);
     }
 
-    $offenseLevel = app(\App\Services\OffenseNumberService::class)
-        ->formatOffenseLevel($offenseCount);
+    /*
+     * Resolve the configured sanction. The consolidated Prohibited Clothing
+     * policy derives its sanction text from the cumulative offense number
+     * (warning for the first offense, community service afterwards); every
+     * other type uses the generic offense-level -> sanction mapping.
+     */
+    if ($isProhibitedClothing) {
+        $sanctionText = $policy->policySanctionText($offenseCount);
+    } else {
+        $offenseLevel = app(\App\Services\OffenseNumberService::class)
+            ->formatOffenseLevel($offenseCount);
 
-    $assignedSanction = DisciplinarySanction::where('violation_type_id', $typeId)
-        ->where('offense_level', $offenseLevel)
-        ->first()
-        ?? DisciplinarySanction::where('violation_type_id', $typeId)
-            ->orderBy('disciplinary_sanction_id')
-            ->first();
+        $assignedSanction = DisciplinarySanction::where('violation_type_id', $typeId)
+            ->where('offense_level', $offenseLevel)
+            ->first()
+            ?? DisciplinarySanction::where('violation_type_id', $typeId)
+                ->orderBy('disciplinary_sanction_id')
+                ->first();
 
-    if (! $assignedSanction) {
-        return response()->json([
-            'success' => false,
-            'message' => 'No disciplinary sanction is configured for this violation yet.',
-        ], 422);
+        if (! $assignedSanction) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No disciplinary sanction is configured for this violation yet.',
+            ], 422);
+        }
+
+        $sanctionText = $assignedSanction->disciplinary_sanction;
     }
 
-    if (str_contains(strtolower((string) $assignedSanction->disciplinary_sanction), 'warning')) {
+    if (str_contains(strtolower((string) $sanctionText), 'warning')) {
         return response()->json([
             'success' => false,
             'message' => 'A sanction request is not required for this warning-level violation.',
@@ -605,17 +615,9 @@ public function requestSanction(Request $request)
      * Use user_id for new requests. The student_number condition is retained
      * as a fallback for older records.
      */
-    $existingQuery = SanctionRequest::query()
+    $existingQuery = SanctionRequest::ownedBy($user)
         ->where('violation_type_id', $typeId)
         ->where('is_active', true);
-
-    $existingQuery->where(function ($query) use ($user) {
-        $query->where('user_id', $user->user_id);
-
-        if ($user->student_number !== null) {
-            $query->orWhere('student_number', $user->student_number);
-        }
-    });
 
     if ($existingQuery->exists()) {
         return response()->json([
@@ -624,26 +626,17 @@ public function requestSanction(Request $request)
         ], 422);
     }
 
-    $resubmissionQuery = SanctionRequest::query()
+    $resubmissionQuery = SanctionRequest::ownedBy($user)
         ->where('violation_type_id', $typeId)
         ->where('status', 'Declined')
         ->where('is_active', false);
-
-    $resubmissionQuery->where(function ($query) use ($user) {
-        $query->where('user_id', $user->user_id);
-
-        if ($user->student_number !== null) {
-            $query->orWhere('student_number', $user->student_number);
-        }
-    });
 
     $isResubmission = $resubmissionQuery->exists();
 
     DB::beginTransaction();
 
     try {
-        $sanctionRequest = SanctionRequest::create([
-            'user_id' => $user->user_id,
+        $sanctionRequest = SanctionRequest::createWithIdentity([
             'student_number' => $user->student_number,
             'violation_type_id' => $typeId,
             'request_date' => now(),
@@ -653,14 +646,16 @@ public function requestSanction(Request $request)
             'decline_reason' => null,
             'approved_by_admin_id' => null,
             'approved_at' => null,
-        ]);
+        ], $user);
 
         /*
          * Link every eligible confirmed violation to this request.
          * This is the grouped request association. It does not create
          * StudentSanctionRecord entries at submission time.
          */
-        $sanctionRequest->violations()->sync($eligibleViolationIds);
+        if (SanctionRequest::supportsViolationLinks()) {
+            $sanctionRequest->violations()->sync($eligibleViolationIds);
+        }
 
         app(AdminNotificationService::class)->create(
             type: 'disciplinary_sanction_request',
@@ -673,16 +668,15 @@ public function requestSanction(Request $request)
         );
 
         try {
-            if ($user->student_number !== null) {
-                app(\App\Services\StudentNotificationService::class)->create(
-                    studentNumber: $user->student_number,
-                    type: 'sanction',
-                    title: 'Sanction Request Pending',
-                    message: 'Your sanction request is now pending review. You will be notified once it is approved or declined.',
-                    targetType: 'sanction_request',
-                    targetId: (int) $sanctionRequest->request_id,
-                );
-            }
+            app(\App\Services\StudentNotificationService::class)->create(
+                studentNumber: $user->student_number ?? '',
+                type: 'sanction',
+                title: 'Sanction Request Pending',
+                message: 'Your sanction request is now pending review. You will be notified once it is approved or declined.',
+                targetType: 'sanction_request',
+                targetId: (int) $sanctionRequest->request_id,
+                userId: (int) $user->user_id,
+            );
         } catch (\Throwable $e) {
             Log::warning('Student sanction-request notification failed.', [
                 'request_id' => $sanctionRequest->request_id,
@@ -805,8 +799,8 @@ public function correctionOptions(Request $request, Violation $violation)
             'camera_image' => ['nullable', 'string', 'max:12000000'],
         ]);
 
-        $pending = ViolationCorrectionRequest::where('violation_id', $violation->violation_id)
-            ->where('student_number', $user->student_number)
+        $pending = ViolationCorrectionRequest::ownedBy($user)
+            ->where('violation_id', $violation->violation_id)
             ->where('status', ViolationCorrectionRequest::STATUS_PENDING)->exists();
         if ($pending) {
             return back()->withErrors(['correction_request' => 'A change request for this violation is already pending review.']);
@@ -834,6 +828,7 @@ public function correctionOptions(Request $request, Violation $violation)
             }
 
             $changeRequest = ViolationCorrectionRequest::create([
+                'user_id' => $user->user_id,
                 'violation_id' => $violation->violation_id,
                 'student_number' => $user->student_number,
                 'request_type' => ViolationCorrectionRequest::TYPE_DELETION,
@@ -846,7 +841,7 @@ public function correctionOptions(Request $request, Violation $violation)
                 app(AdminNotificationService::class)->create(
                     type: 'violation_deletion_request',
                     title: 'Violation Deletion Request',
-                    message: $user->first_name . ' ' . $user->last_name . ' (' . $user->student_number . ') submitted a deletion request for violation #' . $violation->violation_id . '.',
+                    message: $user->first_name . ' ' . $user->last_name . ' (' . ($user->student_number ?? 'User ID ' . $user->user_id) . ') submitted a deletion request for violation #' . $violation->violation_id . '.',
                     targetType: 'violation_correction_request',
                     targetId: (int) $changeRequest->request_id,
                 );
@@ -858,7 +853,7 @@ public function correctionOptions(Request $request, Violation $violation)
             // for the pending deletion-request event without affecting submission.
             try {
                 app(\App\Services\StudentNotificationService::class)->create(
-                    studentNumber: $user->student_number,
+                    studentNumber: $user->student_number ?? '',
                     type: 'violation_correction',
                     title: 'Deletion Request Pending',
                     message: 'Your violation deletion request has been submitted and is now pending review by the Administrator.',
@@ -932,11 +927,8 @@ public function requestCorrection(
      * Do not allow multiple unresolved correction requests for the same
      * violation.
      */
-    $alreadyPending = ViolationCorrectionRequest::where(
-        'violation_id',
-        $violation->violation_id
-    )
-        ->where('student_number', $user->student_number)
+    $alreadyPending = ViolationCorrectionRequest::ownedBy($user)
+        ->where('violation_id', $violation->violation_id)
         ->where('status', ViolationCorrectionRequest::STATUS_PENDING)
         ->exists();
 
@@ -1057,6 +1049,7 @@ public function requestCorrection(
     }
 
     $correctionRequest = ViolationCorrectionRequest::create([
+        'user_id' => $user->user_id,
         'violation_id' => $violation->violation_id,
         'student_number' => $user->student_number,
 
@@ -1086,7 +1079,7 @@ public function requestCorrection(
             title: 'Violation Correction Request',
             message:
                 trim(($user->first_name ?? '') . ' ' . ($user->last_name ?? ''))
-                . ' (' . $user->student_number . ') submitted a correction request for violation #'
+                . ' (' . ($user->student_number ?? 'User ID ' . $user->user_id) . ') submitted a correction request for violation #'
                 . $violation->violation_id
                 . '.',
             targetType: 'violation_correction_request',
@@ -1107,7 +1100,7 @@ public function requestCorrection(
      */
     try {
         app(\App\Services\StudentNotificationService::class)->create(
-            studentNumber: $user->student_number,
+            studentNumber: $user->student_number ?? '',
             type: 'violation_correction',
             title: 'Correction Request Pending',
             message:
@@ -1151,7 +1144,7 @@ public function requestCorrection(
         // ADMIN-controlled assignment fields and MUST come from the server-side
         // StudentSanctionRecord — a student can never change them, even if they
         // inject designated_office/starting_date into this request. Ownership is
-        // enforced below by scoping on the authenticated student_number.
+        // enforced below by scoping on the authenticated account (user_id).
         $request->validate([
             'record_id' => ['required', 'integer'],
             'proof_file' => [
@@ -1171,7 +1164,7 @@ public function requestCorrection(
 
         $record = StudentSanctionRecord::with(['violation', 'assignedSanction'])
             ->where('record_id', $request->integer('record_id'))
-            ->where('student_number', $user->student_number)
+            ->ownedBy($user)
             ->first();
 
         if (!$record) {
@@ -1286,7 +1279,7 @@ public function requestCorrection(
                     // new auditable row with its own PROOF code + SHA-256; the
                     // uploaded original is never modified, so a resubmission
                     // cannot overwrite the previous proof object.
-                    \App\Models\SanctionProof::create([
+                    $proofAttributes = [
                         'proof_code' => $proofCode,
                         'record_id' => $record->record_id,
                         'student_number' => $record->student_number,
@@ -1295,11 +1288,16 @@ public function requestCorrection(
                         'mime_type' => $file->getMimeType(),
                         'file_size' => $file->getSize(),
                         'sha256_hash' => $sha256,
-                        'service_hours' => $proofServiceHours,
                         'notes' => $notes,
                         'status' => \App\Models\SanctionProof::STATUS_SUBMITTED,
                         'submitted_at' => now(),
-                    ]);
+                    ];
+
+                    if (\Illuminate\Support\Facades\Schema::hasColumn('sanction_proofs_tbl', 'service_hours')) {
+                        $proofAttributes['service_hours'] = $proofServiceHours;
+                    }
+
+                    \App\Models\SanctionProof::create($proofAttributes);
                 });
             } catch (\Throwable $dbFailure) {
                 // The object is already on the configured disk but nothing in the
@@ -1347,7 +1345,7 @@ public function requestCorrection(
                 app(AdminNotificationService::class)->create(
                     type: 'completion_proof',
                     title: 'Sanction Proof of Completion',
-                    message: $studentName . ' (' . $user->student_number . ') submitted a proof of completion for a sanction. Review and accept or reject it.',
+                    message: $studentName . ' (' . ($user->student_number ?? 'User ID ' . $user->user_id) . ') submitted a proof of completion for a sanction. Review and accept or reject it.',
                     targetType: 'sanction_record',
                     targetId: (int) $record->record_id,
                 );
@@ -1380,7 +1378,8 @@ public function requestCorrection(
      */
     public function downloadProof(StudentSanctionRecord $studentSanctionRecord, Request $request)
     {
-        if ((string) $studentSanctionRecord->student_number !== (string) Auth::user()->student_number) {
+        $user = Auth::user();
+        if (! $user instanceof User || ! $this->ownsSanctionRecord($user, $studentSanctionRecord)) {
             abort(403);
         }
 
@@ -1433,8 +1432,8 @@ public function requestCorrection(
         }
 
         // Only the owning student may open their own evidence.
-        $studentNumber = Auth::user()?->student_number;
-        if ($studentNumber === null || (string) $violation->student_number !== (string) $studentNumber) {
+        $user = Auth::user();
+        if (! $user instanceof User || ! $this->ownsViolation($user, $violation)) {
             abort(403);
         }
 
@@ -1482,5 +1481,37 @@ public function requestCorrection(
 
         return $status === null
             || ! in_array(strtolower(trim((string) $status)), ['inactive', 'disabled', 'deactivated'], true);
+    }
+
+    /**
+     * Whether the authenticated student owns the given sanction record.
+     *
+     * Identity is `users_tbl.user_id`; the student number is a legacy fallback
+     * for rows written before the identity column existed.
+     */
+    private function ownsSanctionRecord(User $user, StudentSanctionRecord $record): bool
+    {
+        if (StudentSanctionRecord::supportsUserId()
+            && (int) $record->user_id === (int) $user->user_id) {
+            return true;
+        }
+
+        return $user->student_number !== null
+            && $user->student_number !== ''
+            && (string) $record->student_number === (string) $user->student_number;
+    }
+
+    /**
+     * Whether the authenticated student owns the given violation.
+     */
+    private function ownsViolation(User $user, Violation $violation): bool
+    {
+        if ((int) $violation->user_id === (int) $user->user_id) {
+            return true;
+        }
+
+        return $user->student_number !== null
+            && $user->student_number !== ''
+            && (string) $violation->student_number === (string) $user->student_number;
     }
 }
