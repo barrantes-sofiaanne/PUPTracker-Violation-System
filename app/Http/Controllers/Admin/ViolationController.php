@@ -811,116 +811,26 @@ public function searchStudents(Request $request)
 
     public function previewViolation(Request $request): JsonResponse
     {
-        $request->validate([
-    'student_number' => ['required', 'string'],
-    'violation_type_id' => ['required', 'integer'],
-]);
-
-$violationType = ViolationType::with('violationCategory')
-    ->find($request->violation_type_id);
-        if (!$violationType) {
-
-            return response()->json([
-                'message' => 'Violation type not found.'
-            ], 404);
-
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Count Previous Offenses
-        |--------------------------------------------------------------------------
-        */
-
-$previousCount = Violation::where(
-        'student_number',
-        $request->student_number
-    )
-    ->where(function ($query) use ($violationType) {
-        $query->where('violation_type', (string) $violationType->violation_type_id)
-            ->orWhere('violation_type', $violationType->violation_type);
-    })
-    ->effective()
-    ->count();
-
-        /*
-        |--------------------------------------------------------------------------
-        | Determine Current Offense
-        |--------------------------------------------------------------------------
-        */
-
-        $currentOffenseNumber = $previousCount + 1;
-
-        $offenseLevel = $this->formatOffenseLevel(
-            $currentOffenseNumber
-        );
-        $offenseNumber = app(\App\Services\OffenseNumberService::class)->currentOffenseNumber(
-            (int) $request->user_id,
-            (int) $violationType->violation_type_id
-        ) + 1;
-        $policy = app(ProhibitedClothingServiceBalanceService::class);
-        if ($policy->appliesToType($violationType)) {
-            $offenseNumber = $policy->effectiveOffenseNumber(
-                (int) $request->user_id,
-                (int) $violationType->violation_type_id
-            ) + 1;
-            $offenseLevel = app(OffenseNumberService::class)
-                ->formatOffenseLevel($offenseNumber);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Find Matching Sanction
-        |--------------------------------------------------------------------------
-        */
-
-        $sanction = DisciplinarySanction::where(
-                'violation_type_id',
-                $violationType->violation_type_id
-            )
-            ->where(
-                'offense_level',
-                $offenseLevel
-            )
-            ->first();
-
-        // Fall back to the first configured sanction for this violation type so
-        // the preview sanction section is always filled when one exists.
-        if (! $sanction) {
-            $sanction = DisciplinarySanction::where(
-                'violation_type_id',
-                $violationType->violation_type_id
-            )
-            ->orderBy('disciplinary_sanction_id')
-            ->first();
-        }
-
-        if ($policy->appliesToType($violationType)) {
-            $sanction = $policy->configuredSanction(
-                (int) $violationType->violation_type_id,
-                $offenseNumber
-            );
-        }
-
-        return response()->json([
-
-           'category' => optional(
-    $violationType->violationCategory
-)->category_name,
-
-            'violation_type' => $violationType->violation_type,
-
-            'severity_level' => $violationType->severity_level,
-
-            'offense_level' => $offenseLevel,
-
-            'sanction' => $policy->appliesToType($violationType)
-                ? $policy->policySanctionText($offenseNumber)
-                : ($sanction
-                    ? $sanction->disciplinary_sanction
-                    : 'No disciplinary sanction configured.')
-
+        // Use the internal account ID as the canonical student identity.
+        // Student numbers are optional and must not block preview.
+        $validated = $request->validate([
+            'user_id' => ['required', 'integer', 'exists:users_tbl,user_id'],
+            'violation_type_id' => ['required', 'integer', 'exists:violation_type_tbl,violation_type_id'],
         ]);
+
+        $preview = app(\App\Services\ViolationRecordingService::class)
+            ->previewViolationData(
+                (int) $validated['user_id'],
+                (int) $validated['violation_type_id']
+            );
+
+        if ($preview === null) {
+            return response()->json([
+                'message' => 'Violation type not found.',
+            ], 404);
+        }
+
+        return response()->json($preview);
     }
 
     /*
@@ -974,6 +884,12 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
 {
     $validated = $request->validated();
 
+    // Resolve the selected account by user_id. student_number is optional
+    // profile/display data and may legitimately be NULL.
+    $student = \App\Models\User::query()
+        ->findOrFail((int) $validated['user_id']);
+    $validated['student_number'] = $student->student_number;
+
     $violationType = ViolationType::findOrFail(
         $validated['violation_type_id']
     );
@@ -988,10 +904,7 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
             |--------------------------------------------------------------------------
             */
 
-            $exists = Violation::where(
-                    'student_number',
-                    $validated['student_number']
-                )
+            $exists = Violation::where('user_id', (int) $student->user_id)
                 ->where(function ($query) use ($violationType) {
                     $query->where('violation_type', (string) $violationType->violation_type_id)
                         ->orWhere('violation_type', $violationType->violation_type);
@@ -1036,6 +949,7 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
 
             $violation = Violation::create([
 
+                'user_id' => (int) $student->user_id,
                 'student_number' => $validated['student_number'],
 
                 'violation_type' => $violationType->violation_type_id,
@@ -1075,12 +989,13 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
             // Notify the student about the recorded violation (target-aware).
             try {
                 app(\App\Services\StudentNotificationService::class)->create(
-                    studentNumber: $validated['student_number'],
+                    studentNumber: (string) ($validated['student_number'] ?? ''),
                     type: 'violation',
                     title: 'Violation Notice',
                     message: 'A violation has been recorded against your record: ' . $violationType->violation_type . '. Please review your Student Record.',
                     targetType: 'violation',
                     targetId: (int) $violation->violation_id,
+                    userId: (int) $student->user_id,
                 );
             } catch (\Throwable $e) {
                 // Notification must never break the violation recording.
@@ -1099,6 +1014,7 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
             // Log full technical detail server-side only; never leak internal
             // paths/lines/messages to the client.
             Log::error('Admin violation store failed', [
+                'user_id' => $request->input('user_id'),
                 'student_number' => $request->input('student_number'),
                 'error' => $exception->getMessage(),
                 'file' => $exception->getFile(),
