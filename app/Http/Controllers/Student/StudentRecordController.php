@@ -44,6 +44,15 @@ class StudentRecordController extends Controller
     ->orderBy('violation_type')
     ->get();
 
+// Prohibited Clothing uses one consolidated sanction request per student/type.
+$prohibitedClothingPolicy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
+$prohibitedClothingTypeIds = $violationTypes
+    ->filter(fn ($type) => $prohibitedClothingPolicy->appliesToType($type))
+    ->pluck('violation_type_id')
+    ->map(fn ($id) => (string) $id)
+    ->values()
+    ->all();
+
 $pendingCorrectionRequests = ViolationCorrectionRequest::ownedBy($user)
     ->where('status', ViolationCorrectionRequest::STATUS_PENDING)
     ->get()
@@ -392,6 +401,7 @@ $workflowStatus = $hasSanctionWorkflow
         'type' => $first->violation_type_display,
 
         'violation_type_id' => $resolvedType?->violation_type_id,
+        'is_prohibited_clothing' => $isProhibitedClothing,
 
         // Concrete violation used by the Summary -> Request Correction action.
         'correction_violation_id' => $correctionViolation?->violation_id,
@@ -476,6 +486,7 @@ return view(
         'recordedViolationTypes',
         'recordedViolationCategories',
         'warningLevelViolationIds',
+        'prohibitedClothingTypeIds',
         'filters'
     )
 );

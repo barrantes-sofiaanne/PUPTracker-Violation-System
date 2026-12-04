@@ -2842,6 +2842,9 @@
                                         <th class="summary-sanction-col">
                                             Disciplinary Sanction
                                         </th>
+                                        <th class="summary-action-col">
+                                            Sanction Request
+                                        </th>
 
 
                                     </tr>
@@ -2907,7 +2910,28 @@
         @endif
     </td>
 
-
+    <td class="summary-action-col">
+        @if(!empty($summary['is_prohibited_clothing']))
+            @if(!empty($summary['requires_sanction_request']))
+                <button type="button"
+                        class="btn request-sanction-btn"
+                        data-violation-type-id="{{ $summary['violation_type_id'] }}">
+                    <i class="bi bi-send me-1"></i>Request Consolidated Sanction
+                </button>
+                <small class="d-block text-muted mt-1">One request covers all eligible confirmed Prohibited Clothing incidents.</small>
+            @elseif(($summary['workflow_status'] ?? '') === 'Requested')
+                <span class="sanction-state sanction-state-pending"><i class="bi bi-hourglass-split"></i>Request Pending</span>
+            @elseif(($summary['workflow_status'] ?? '') === 'Assigned')
+                <span class="sanction-state sanction-state-assigned"><i class="bi bi-shield-check"></i>Sanction Assigned</span>
+            @elseif(($summary['violation_status'] ?? '') === 'Warning')
+                <span class="text-muted small">No request required</span>
+            @else
+                <span class="text-muted small">No request available</span>
+            @endif
+        @else
+            <span class="text-muted small">—</span>
+        @endif
+    </td>
 
 </tr>
 
@@ -2916,7 +2940,7 @@
 <tr>
 
     <td
-        colspan="6"
+        colspan="7"
         class="text-center py-5 text-muted">
 
         No violation summary records found.
@@ -3045,6 +3069,8 @@
         ?? $violation->violation_type_id
         ?? ''
     );
+
+    $isProhibitedClothingLogRow = in_array($typeId, $prohibitedClothingTypeIds ?? [], true);
 
     $categoryId = (string) (
         $resolvedType?->violation_category_id ?? ''
@@ -3175,7 +3201,9 @@ $rowDate = \Carbon\Carbon::parse(
             </button>
         @endif
     @else
-        @if($isActiveRequest)
+        @if($isProhibitedClothingLogRow)
+            <span class="text-muted small"><i class="bi bi-info-circle me-1"></i>Use the single request in Summary by Violation.</span>
+        @elseif($isActiveRequest)
             <span class="sanction-state sanction-state-pending">
                 <i class="bi bi-hourglass-split"></i>Request Pending
             </span>
@@ -3344,6 +3372,11 @@ $rowDate = \Carbon\Carbon::parse(
                             <td>
 
                                 {{ $record->violation_type_display }}
+                                @if($record->is_prohibited_clothing_service && $record->prohibited_clothing_offense_number)
+                                    <div class="small text-muted">
+                                        {{ app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number) }}
+                                    </div>
+                                @endif
 
                             </td>
 
@@ -3414,27 +3447,18 @@ $rowDate = \Carbon\Carbon::parse(
                                     {{-- Community/Campus Service assignment — server-side
                                          values, read-only to the student. --}}
                                     <div class="service-assignment-details mt-2">
-                                        @if($record->is_prohibited_clothing_service && $record->prohibited_clothing_offense_number)
-                                            <div class="service-assignment-row">
-                                                <span class="service-assignment-label"><i class="bi bi-layers me-1"></i>Offense Level:</span>
-                                                <span class="fw-semibold">{{ app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number) }}</span>
-                                            </div>
-                                        @endif
-
                                         @if($record->required_hours)
                                             <div class="service-assignment-row">
-                                                <span class="service-assignment-label"><i class="bi bi-hourglass-split me-1"></i>{{ $record->is_prohibited_clothing_service ? 'Total Required Hours:' : 'Assigned Service Hours:' }}</span>
+                                                <span class="service-assignment-label"><i class="bi bi-hourglass-split me-1"></i>{{ $record->is_prohibited_clothing_service ? 'Cumulative Obligation:' : 'Required Hours:' }}</span>
                                                 <span class="fw-semibold">{{ $record->required_hours }} hrs</span>
                                             </div>
                                         @endif
-
                                         @if($record->is_prohibited_clothing_service)
                                             <div class="service-assignment-row">
-                                                <span class="service-assignment-label"><i class="bi bi-hourglass-bottom me-1"></i>Outstanding Hours:</span>
+                                                <span class="service-assignment-label"><i class="bi bi-hourglass-split me-1"></i>Outstanding:</span>
                                                 <span class="fw-semibold">{{ $record->outstanding_service_hours }} hrs</span>
                                             </div>
                                         @endif
-
                                         <div class="service-assignment-row">
                                             <span class="service-assignment-label"><i class="bi bi-building me-1"></i>Designated Office:</span>
                                             <span class="fw-semibold">{{ $record->designated_office ?: '—' }}</span>
