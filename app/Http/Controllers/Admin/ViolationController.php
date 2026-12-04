@@ -902,10 +902,7 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
             */
 
             $exists = Violation::where('user_id', (int) $student->user_id)
-                ->where(function ($query) use ($violationType) {
-                    $query->where('violation_type', (string) $violationType->violation_type_id)
-                        ->orWhere('violation_type', $violationType->violation_type);
-                })
+                ->where('violation_type_id', (int) $violationType->violation_type_id)
                 ->whereDate(
                     'violation_date',
                     date(
@@ -949,7 +946,7 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
                 'user_id' => (int) $student->user_id,
                 'student_number' => $validated['student_number'],
 
-                'violation_type' => $violationType->violation_type_id,
+                'violation_type_id' => (int) $violationType->violation_type_id,
 
                 'violation_date' => $validated['violation_date'],
 
@@ -1008,11 +1005,12 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
 
             DB::rollBack();
 
-            // Log full technical detail server-side only; never leak internal
-            // paths/lines/messages to the client.
+            // Server-side diagnostics only: full technical detail is logged for
+            // correlation but never returned to the client, and the student
+            // number (PII) is deliberately excluded from logs.
             Log::error('Admin violation store failed', [
                 'user_id' => $request->input('user_id'),
-                'student_number' => $request->input('student_number'),
+                'violation_type_id' => $request->input('violation_type_id'),
                 'error' => $exception->getMessage(),
                 'file' => $exception->getFile(),
                 'line' => $exception->getLine(),
