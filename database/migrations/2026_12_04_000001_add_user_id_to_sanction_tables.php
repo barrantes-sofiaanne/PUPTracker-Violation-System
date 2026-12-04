@@ -69,7 +69,7 @@ return new class extends Migration
     private function ensureUserIdColumn(string $tableName): void
     {
         if (! Schema::hasColumn($tableName, 'user_id')) {
-            Schema::table($tableName, function (Blueprint $table): void {
+            Schema::table($tableName, function (Blueprint $table) use ($tableName): void {
                 $column = collect(Schema::getColumns(self::USERS))->firstWhere('name', 'user_id');
                 $method = $this->blueprintMethod($this->columnDefinition($column));
 
@@ -78,7 +78,7 @@ return new class extends Migration
         }
 
         if (! $this->hasIndexOn($tableName)) {
-            Schema::table($tableName, function (Blueprint $table): void {
+            Schema::table($tableName, function (Blueprint $table) use ($tableName): void {
                 $table->index('user_id', 'idx_' . $this->shortName($tableName) . '_user_id');
             });
         }
