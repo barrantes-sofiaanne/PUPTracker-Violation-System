@@ -2911,26 +2911,50 @@
     </td>
 
     <td class="summary-action-col">
-        @if(!empty($summary['is_prohibited_clothing']))
+        <div class="d-flex flex-column align-items-start gap-2 summary-sanction-actions">
             @if(!empty($summary['requires_sanction_request']))
                 <button type="button"
                         class="btn request-sanction-btn"
                         data-violation-type-id="{{ $summary['violation_type_id'] }}">
-                    <i class="bi bi-send me-1"></i>Request Consolidated Sanction
+                    <i class="bi bi-send me-1"></i>
+                    {{ !empty($summary['is_prohibited_clothing']) ? 'Request Consolidated Sanction' : 'Request Sanction' }}
                 </button>
-                <small class="d-block text-muted mt-1">One request covers all eligible confirmed Prohibited Clothing incidents.</small>
+                @if(!empty($summary['is_prohibited_clothing']))
+                    <small class="text-muted">One request covers all eligible confirmed Prohibited Clothing incidents.</small>
+                @endif
             @elseif(($summary['workflow_status'] ?? '') === 'Requested')
                 <span class="sanction-state sanction-state-pending"><i class="bi bi-hourglass-split"></i>Request Pending</span>
             @elseif(($summary['workflow_status'] ?? '') === 'Assigned')
                 <span class="sanction-state sanction-state-assigned"><i class="bi bi-shield-check"></i>Sanction Assigned</span>
             @elseif(($summary['violation_status'] ?? '') === 'Warning')
-                <span class="text-muted small">No request required</span>
-            @else
-                <span class="text-muted small">No request available</span>
+                <span class="text-muted small">No sanction request required</span>
             @endif
-        @else
-            <span class="text-muted small">—</span>
-        @endif
+
+            @if(!empty($summary['correction_violation_id']))
+                @if(!empty($summary['has_pending_correction']))
+                    <span class="btn btn-outline-secondary btn-sm" aria-disabled="true">
+                        <i class="bi bi-hourglass-split me-1"></i>Correction Review Pending
+                    </span>
+                @elseif(!empty($summary['has_assigned_sanction']))
+                    <span class="btn btn-outline-secondary btn-sm" aria-disabled="true">
+                        <i class="bi bi-shield-lock me-1"></i>Correction / Deletion Unavailable
+                    </span>
+                @else
+                    <button type="button"
+                            class="btn btn-outline-danger btn-sm corrective-action-btn"
+                            data-violation-id="{{ $summary['correction_violation_id'] }}"
+                            data-current-category-id="{{ $summary['correction_violation_category_id'] }}"
+                            data-current-category="{{ $summary['correction_violation_category'] }}"
+                            data-current-type-id="{{ $summary['correction_violation_type_id'] }}"
+                            data-current-type="{{ $summary['type'] }}"
+                            data-current-date="{{ \Carbon\Carbon::parse($summary['correction_violation_date'])->format('Y-m-d\TH:i') }}"
+                            data-current-date-display="{{ \Carbon\Carbon::parse($summary['correction_violation_date'])->format('M d, Y h:i A') }}"
+                            data-current-description="{{ $summary['correction_description'] ?? '' }}">
+                        <i class="bi bi-pencil-square me-1"></i>Correction / Deletion
+                    </button>
+                @endif
+            @endif
+        </div>
     </td>
 
 </tr>
@@ -2967,7 +2991,10 @@
 
 <div class="card individual-log-card mb-4">
     <div class="card-header bg-white d-flex flex-wrap align-items-center justify-content-between gap-2 individual-log-titlebar">
-        <h5 class="mb-0">Individual Violations Log</h5>
+        <div>
+            <h5 class="mb-0">Individual Violations Log</h5>
+            <small class="text-muted">Confirmed violation history only · Read-only</small>
+        </div>
         <span class="individual-log-record-count">{{ $violations->total() }} {{ $violations->total() === 1 ? 'record' : 'records' }}</span>
     </div>
 
@@ -3054,14 +3081,12 @@
                         <th>Record Status</th>
                         <th>Remarks</th>
                         <th>Evidence</th>
-<th>Available Actions</th>                    </tr>
+                    </tr>
                 </thead>
                 <tbody>
                     @forelse($violations as $violation)
                        
 @php
-    $isPendingLog = strtolower((string) $violation->status) === 'pending';
-
     $resolvedType = $violation->resolvedViolationType();
 
     $typeId = (string) (
@@ -3069,8 +3094,6 @@
         ?? $violation->violation_type_id
         ?? ''
     );
-
-    $isProhibitedClothingLogRow = in_array($typeId, $prohibitedClothingTypeIds ?? [], true);
 
     $categoryId = (string) (
         $resolvedType?->violation_category_id ?? ''
@@ -3090,19 +3113,6 @@
     $isActiveRequest = (bool) (
         $sanctionRequest->is_active ?? false
     );
-
-    $hasAssignedSanction = isset(
-        $assignedSanctionViolationIds[$violation->violation_id]
-    );
-
-    $hasPendingCorrection = $pendingCorrectionRequests->has(
-        $violation->violation_id
-    );
-    
-
-$isWarningLevelViolation = isset(
-    $warningLevelViolationIds[(int) $violation->violation_id]
-);
 
 $rowSanctionStatus = $hasAssignedSanction
     ? 'assigned'
@@ -3160,113 +3170,12 @@ $rowDate = \Carbon\Carbon::parse(
                                 @endif
                             </td>
 
-<td class="individual-actions-col">
-    @if($isPendingLog)
-        <span class="text-muted small">Available after confirmation</span>
-    @elseif($isWarningLevelViolation)
-        <div class="warning-sanction-notice p-3 mb-2 small text-start" role="note">
-            <strong class="d-flex align-items-center gap-2 mb-2">
-                <i class="bi bi-info-circle-fill" aria-hidden="true"></i>
-                Warning-Level Violation
-            </strong>
-            <p class="mb-0">
-                A sanction request is not required for this warning-level
-                violation. Review the disciplinary details above.
-            </p>
-        </div>
 
-        @if($hasPendingCorrection)
-            <button type="button" class="btn btn-outline-secondary btn-sm corrective-action-btn mt-2" disabled aria-disabled="true" title="Your request is pending administrator review.">
-                <i class="bi bi-hourglass-split me-1"></i>Request Pending Review
-            </button>
-            <small class="d-block text-muted mt-1">You can submit another request if this one is rejected.</small>
-        @elseif($hasAssignedSanction)
-            <button type="button" class="btn btn-outline-secondary btn-sm corrective-action-btn mt-2" disabled aria-disabled="true" title="A sanction has already been assigned.">
-                <i class="bi bi-shield-lock me-1"></i>Correction / Deletion Unavailable
-            </button>
-
-        @else
-            <button type="button"
-                    class="btn btn-outline-danger btn-sm corrective-action-btn mt-2"
-                    data-violation-id="{{ $violation->violation_id }}"
-                    data-current-category-id="{{ $categoryId }}"
-                    data-current-category="{{ $violation->violation_category_display }}"
-                    data-current-type-id="{{ $typeId }}"
-                    data-current-type="{{ $violation->violation_type_display }}"
-                    data-current-date="{{ \Carbon\Carbon::parse($violation->violation_date)->format('Y-m-d\TH:i') }}"
-                    data-current-date-display="{{ \Carbon\Carbon::parse($violation->violation_date)->format('M d, Y h:i A') }}"
-                    data-current-description="{{ $violation->description ?? '' }}">
-                <i class="bi bi-pencil-square me-1"></i>
-                Request Correction / Deletion
-            </button>
-        @endif
-    @else
-        @if($isProhibitedClothingLogRow)
-            <span class="text-muted small"><i class="bi bi-info-circle me-1"></i>Use the single request in Summary by Violation.</span>
-        @elseif($isActiveRequest)
-            <span class="sanction-state sanction-state-pending">
-                <i class="bi bi-hourglass-split"></i>Request Pending
-            </span>
-            <small class="d-block text-muted mt-2">Submitted for admin review</small>
-        @elseif($hasAssignedSanction)
-            <span class="sanction-state sanction-state-assigned">
-                <i class="bi bi-shield-check"></i>Sanction Assigned
-            </span>
-        @elseif($hasPendingCorrection)
-            <span class="sanction-state sanction-state-pending" aria-live="polite">
-                <i class="bi bi-hourglass-split"></i>Correction Review Pending
-            </span>
-            <small class="d-block text-muted mt-2">Sanction requests are unavailable until this request is resolved.</small>
-        @elseif($requestStatus === 'declined' && !$isActiveRequest)
-            <span class="sanction-state sanction-state-declined">
-                <i class="bi bi-x-circle"></i>Request Declined
-            </span>
-            <button type="button"
-                    class="btn request-sanction-btn mt-2"
-                    data-violation-type-id="{{ $typeId }}">
-                <i class="bi bi-arrow-repeat"></i> Request Again
-            </button>
-        @else
-            <button type="button"
-                    class="btn request-sanction-btn"
-                    data-violation-type-id="{{ $typeId }}">
-                <i class="bi bi-send"></i> Request Sanction
-            </button>
-            <small class="d-block text-muted mt-2">Start a sanction request</small>
-        @endif
-
-        @if($hasPendingCorrection)
-            <button type="button" class="btn btn-outline-secondary btn-sm corrective-action-btn mt-2" disabled aria-disabled="true" title="Your request is pending administrator review.">
-                <i class="bi bi-hourglass-split me-1"></i>Request Pending Review
-            </button>
-            <small class="d-block text-muted mt-1">You can submit another request if this one is rejected.</small>
-        @elseif($hasAssignedSanction)
-            <button type="button" class="btn btn-outline-secondary btn-sm corrective-action-btn mt-2" disabled aria-disabled="true" title="A sanction has already been assigned.">
-                <i class="bi bi-shield-lock me-1"></i>Correction / Deletion Unavailable
-            </button>
-
-        @else
-            <button type="button"
-                    class="btn btn-outline-danger btn-sm corrective-action-btn mt-2"
-                    data-violation-id="{{ $violation->violation_id }}"
-                    data-current-category-id="{{ $categoryId }}"
-                    data-current-category="{{ $violation->violation_category_display }}"
-                    data-current-type-id="{{ $typeId }}"
-                    data-current-type="{{ $violation->violation_type_display }}"
-                    data-current-date="{{ \Carbon\Carbon::parse($violation->violation_date)->format('Y-m-d\TH:i') }}"
-                    data-current-date-display="{{ \Carbon\Carbon::parse($violation->violation_date)->format('M d, Y h:i A') }}"
-                    data-current-description="{{ $violation->description ?? '' }}">
-                <i class="bi bi-pencil-square me-1"></i>
-                Request Correction / Deletion
-            </button>
-        @endif
-    @endif
-</td>
 
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="7" class="individual-log-empty">
+                            <td colspan="6" class="individual-log-empty">
                                 <span class="individual-log-empty-icon"><i class="bi bi-journal-x"></i></span>
                                 <div class="fw-bold text-dark mb-1">No violation records yet</div>
                                 <div class="small">Confirmed violation records will appear here when available.</div>
