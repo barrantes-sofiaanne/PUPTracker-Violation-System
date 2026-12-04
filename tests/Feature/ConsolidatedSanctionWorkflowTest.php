@@ -353,7 +353,13 @@ class ConsolidatedSanctionWorkflowTest extends TestCase
             1,
             'the Office of Student Services',
             'Administrator',
-            ['assigned_by_admin_id' => 1, 'date_assigned' => now()]
+            [
+                'assigned_by_admin_id' => 1,
+                'date_assigned' => now(),
+                'deadline_date' => now()->addDays(7),
+                'designated_office' => 'Library',
+                'starting_date' => now()->addDay()->startOfDay(),
+            ]
         );
 
         $request->refresh();
@@ -369,6 +375,9 @@ class ConsolidatedSanctionWorkflowTest extends TestCase
         $records = StudentSanctionRecord::where('user_id', $student->user_id)->get();
         $this->assertSame(1, $records->count());
         $this->assertSame(6, (int) $records->first()->cumulative_service_hours);
+        $this->assertSame('Library', $records->first()->designated_office);
+        $this->assertNotNull($records->first()->starting_date);
+        $this->assertNotNull($records->first()->deadline_date);
 
         // Re-processing the same request is refused and creates nothing new.
         try {
@@ -501,5 +510,73 @@ class ConsolidatedSanctionWorkflowTest extends TestCase
         // The violations remain linked and groupable (declined, not approved).
         $this->assertSame(2, DB::table('sanction_request_violations_tbl')->count());
         $this->assertSame(2, $service->groupableViolations($student, 8)->count());
+    }
+
+    public function test_new_post_completion_violation_starts_a_fresh_service_cycle(): void
+    {
+        $this->createTables();
+        $student = $this->createStudent('2026-0099');
+        $this->createViolationType(8, 'Prohibited Clothing');
+        $this->createDisciplinarySanction(8, '1st Offense', 'Warning');
+        $this->createDisciplinarySanction(8, '2nd Offense', 'Community service 3 hours');
+
+        $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        for ($offense = 1; $offense <= 5; $offense++) {
+            $violation = $this->createViolation(
+                $student,
+                8,
+                'confirmed',
+                now()->subDays(6 - $offense)->toDateTimeString()
+            );
+            $policy->processEffectiveViolation($violation);
+        }
+
+        $oldObligation = DB::table('prohibited_clothing_service_obligations')
+            ->where('user_id', $student->user_id)
+            ->where('status', 'open')
+            ->first();
+
+        $this->assertNotNull($oldObligation);
+        $this->assertSame(12, (int) $oldObligation->hours_outstanding);
+
+        DB::table('prohibited_clothing_service_obligations')
+            ->where('obligation_id', $oldObligation->obligation_id)
+            ->update([
+                'hours_outstanding' => 0,
+                'status' => 'completed',
+                'completed_at' => now()->subSecond(),
+                'updated_at' => now(),
+            ]);
+
+        // Simulate a confirmed sixth violation whose balance event was missed
+        // by the recording request; the student record page must reconcile it.
+        $sixthViolation = $this->createViolation(
+            $student,
+            8,
+            'confirmed',
+            now()->toDateTimeString()
+        );
+
+        $policy->ensureLatestPostCompletionViolationProcessed($student);
+
+        $newObligation = DB::table('prohibited_clothing_service_obligations')
+            ->where('user_id', $student->user_id)
+            ->where('status', 'open')
+            ->orderByDesc('obligation_id')
+            ->first();
+
+        $this->assertNotNull($newObligation);
+        $this->assertNotSame(
+            (int) $oldObligation->obligation_id,
+            (int) $newObligation->obligation_id
+        );
+        $this->assertSame(3, (int) $newObligation->hours_outstanding);
+        $this->assertSame(
+            6,
+            (int) DB::table('prohibited_clothing_service_offenses')
+                ->where('violation_id', $sixthViolation->violation_id)
+                ->value('offense_number')
+        );
     }
 }

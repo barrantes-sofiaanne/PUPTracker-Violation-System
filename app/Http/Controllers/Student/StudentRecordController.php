@@ -34,6 +34,18 @@ class StudentRecordController extends Controller
         /** @var User $user */
         $user = Auth::user();
 
+        // Recover a missed service-balance event for a confirmed violation
+        // recorded after the student's previous Prohibited Clothing cycle closed.
+        try {
+            app(\App\Services\ProhibitedClothingServiceBalanceService::class)
+                ->ensureLatestPostCompletionViolationProcessed($user);
+        } catch (\Throwable $e) {
+            Log::warning('Unable to reconcile the latest Prohibited Clothing service cycle.', [
+                'user_id' => $user->user_id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
        $user->load([
            'studentInfo.program',
            'studentInfo.year',
@@ -43,15 +55,6 @@ class StudentRecordController extends Controller
        $violationTypes = ViolationType::with('violationCategory')
     ->orderBy('violation_type')
     ->get();
-
-// Prohibited Clothing uses one consolidated sanction request per student/type.
-$prohibitedClothingPolicy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
-$prohibitedClothingTypeIds = $violationTypes
-    ->filter(fn ($type) => $prohibitedClothingPolicy->appliesToType($type))
-    ->pluck('violation_type_id')
-    ->map(fn ($id) => (string) $id)
-    ->values()
-    ->all();
 
 $pendingCorrectionRequests = ViolationCorrectionRequest::ownedBy($user)
     ->where('status', ViolationCorrectionRequest::STATUS_PENDING)
@@ -401,7 +404,6 @@ $workflowStatus = $hasSanctionWorkflow
         'type' => $first->violation_type_display,
 
         'violation_type_id' => $resolvedType?->violation_type_id,
-        'is_prohibited_clothing' => $isProhibitedClothing,
 
         // Concrete violation used by the Summary -> Request Correction action.
         'correction_violation_id' => $correctionViolation?->violation_id,
@@ -486,7 +488,6 @@ return view(
         'recordedViolationTypes',
         'recordedViolationCategories',
         'warningLevelViolationIds',
-        'prohibitedClothingTypeIds',
         'filters'
     )
 );
@@ -522,6 +523,10 @@ public function requestSanction(Request $request)
     $consolidation = app(\App\Services\ProhibitedClothingSanctionRequestService::class);
     $policy = app(\App\Services\ProhibitedClothingServiceBalanceService::class);
     $isProhibitedClothing = $consolidation->supports($violationType);
+
+    if ($isProhibitedClothing) {
+        $policy->ensureLatestPostCompletionViolationProcessed($user);
+    }
 
     /*
      * Only confirmed/effective violations can be included in a sanction

@@ -177,11 +177,11 @@ class SanctionRequestDecisionService
                         $student,
                         $latestViolation,
                         $assignedSanction,
-                        [
-                            'assigned_by_admin_id' => null,
+                        array_merge($assignment, [
+                            'assigned_by_admin_id' => $actorType === 'admin' ? $actorId : ($assignment['assigned_by_admin_id'] ?? null),
                             'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
-                            'date_assigned' => now(),
-                        ]
+                            'date_assigned' => $assignment['date_assigned'] ?? now(),
+                        ])
                     );
 
                     if (! $record) {

@@ -105,6 +105,73 @@ class ProhibitedClothingServiceBalanceService
                 ->first();
     }
 
+    /**
+     * Repair a missed service-balance event when a new confirmed violation is
+     * recorded after the student's previous obligation was completed.
+     *
+     * This is intentionally limited to the latest post-completion violation.
+     * It does not replay old violations from a completed cycle.
+     */
+    public function ensureLatestPostCompletionViolationProcessed(User $student): void
+    {
+        if ((int) $student->user_id <= 0 || ! $this->tablesAvailable()) {
+            return;
+        }
+
+        $type = $this->prohibitedClothingType();
+
+        if (! $type) {
+            return;
+        }
+
+        DB::transaction(function () use ($student, $type): void {
+            app(OffenseNumberService::class)->lockStudent((int) $student->user_id);
+
+            $latestCompletedAt = DB::table('prohibited_clothing_service_obligations')
+                ->where('user_id', (int) $student->user_id)
+                ->where('status', 'completed')
+                ->max('completed_at');
+
+            if (! $latestCompletedAt) {
+                return;
+            }
+
+            $query = Violation::query()
+                ->where('violation_type_id', (int) $type->violation_type_id)
+                ->where(function ($owned) use ($student): void {
+                    $owned->where('user_id', (int) $student->user_id);
+
+                    if ($student->student_number) {
+                        $owned->orWhere(function ($legacy) use ($student): void {
+                            $legacy->whereNull('user_id')
+                                ->where('student_number', $student->student_number);
+                        });
+                    }
+                })
+                ->where(function ($effective): void {
+                    $effective->whereNull('status')
+                        ->orWhere('status', Violation::STATUS_CONFIRMED);
+                })
+                ->where('created_at', '>', $latestCompletedAt)
+                ->orderByDesc('violation_date')
+                ->orderByDesc('violation_id');
+
+            $latest = $query->lockForUpdate()->first();
+
+            if (! $latest) {
+                return;
+            }
+
+            $alreadyProcessed = DB::table('prohibited_clothing_service_offenses')
+                ->where('violation_id', (int) $latest->violation_id)
+                ->exists();
+
+            if (! $alreadyProcessed) {
+                $this->processEffectiveViolation($latest);
+            }
+        });
+    }
+
     public function outstandingHours(int $userId): int
     {
         if ($userId <= 0 || ! $this->tablesAvailable()) {
