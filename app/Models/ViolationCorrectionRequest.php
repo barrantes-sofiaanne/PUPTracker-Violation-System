@@ -13,6 +13,7 @@ class ViolationCorrectionRequest extends Model
     protected $primaryKey = 'request_id';
 
     protected $fillable = [
+        'user_id',
         'violation_id',
         'student_number',
 
@@ -57,6 +58,73 @@ class ViolationCorrectionRequest extends Model
             'violation_id',
             'violation_id'
         );
+    }
+
+    /**
+     * The owning student account, resolved by `user_id` first with the student
+     * number as a legacy fallback.
+     */
+    public function student(): BelongsTo
+    {
+        return $this->belongsTo(
+            User::class,
+            'user_id',
+            'user_id'
+        );
+    }
+
+    public function resolveStudent(): ?User
+    {
+        if ($this->student !== null) {
+            return $this->student;
+        }
+
+        $number = $this->student_number;
+
+        if ($number === null || trim((string) $number) === '') {
+            return null;
+        }
+
+        return User::query()
+            ->where('student_number', $number)
+            ->orderBy('user_id')
+            ->first();
+    }
+
+    /**
+     * Whether this deployment's table already carries the identity column.
+     */
+    public static function supportsUserId(): bool
+    {
+        return Schema::hasColumn((new static)->getTable(), 'user_id');
+    }
+
+    /**
+     * Scope to correction/deletion requests owned by the given student account.
+     *
+     * Identity is `users_tbl.user_id`; the student number is legacy display
+     * data and may be NULL.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder  $query
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeOwnedBy($query, User $student)
+    {
+        return $query->where(function ($owned) use ($student): void {
+            $hasUserId = static::supportsUserId();
+
+            if ($hasUserId) {
+                $owned->where('user_id', (int) $student->user_id);
+            }
+
+            if ($student->student_number !== null && $student->student_number !== '') {
+                $hasUserId
+                    ? $owned->orWhere('student_number', $student->student_number)
+                    : $owned->where('student_number', $student->student_number);
+            } elseif (! $hasUserId) {
+                $owned->whereRaw('1 = 0');
+            }
+        });
     }
 
     public function requestedViolationType(): BelongsTo

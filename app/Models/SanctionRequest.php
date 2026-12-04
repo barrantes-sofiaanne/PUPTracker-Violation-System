@@ -121,4 +121,42 @@ class SanctionRequest extends Model
             }
         });
     }
+
+    return static::query()->create($attributes);
+}
+
+/**
+ * The student behind this request: the account id first, the legacy student
+ * number only as a fallback.
+ */
+public function resolveStudent(): ?User
+{
+    return $this->student ?? $this->studentByNumber;
+}
+
+/**
+ * Scope to active requests owned by the given student.
+ *
+ * @param  \Illuminate\Database\Eloquent\Builder  $query
+ * @return \Illuminate\Database\Eloquent\Builder
+ */
+public function scopeOwnedBy($query, User $student)
+{
+    return $query->where(function ($owned) use ($student): void {
+        $hasUserId = static::supportsUserId();
+
+        if ($hasUserId) {
+            $owned->where('user_id', (int) $student->user_id);
+        }
+
+        if ($student->student_number !== null && $student->student_number !== '') {
+            $hasUserId
+                ? $owned->orWhere('student_number', $student->student_number)
+                : $owned->where('student_number', $student->student_number);
+        } elseif (! $hasUserId) {
+            // No identity column and no student number: match nothing.
+            $owned->whereRaw('1 = 0');
+        }
+    });
+}
 }

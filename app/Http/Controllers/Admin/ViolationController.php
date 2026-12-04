@@ -316,6 +316,13 @@ $students = User::with([
             ]);
             app(ProhibitedClothingServiceBalanceService::class)
                 ->processEffectiveViolation($lockedViolation);
+
+            // A newly confirmed Prohibited Clothing violation joins the
+            // student's existing consolidated request instead of opening a
+            // second one.
+            app(\App\Services\ProhibitedClothingSanctionRequestService::class)
+                ->attachNewlyConfirmedViolation($lockedViolation);
+
             $confirmed = true;
 
             // Offense labels are derived on read (OffenseNumberService); no
@@ -520,7 +527,7 @@ $students = User::with([
         }
     }
 
-public function show(Request $request, string $student_number)
+public function show(Request $request, int $user_id)
 {
     $student = User::with([
         'studentInfo.program',
@@ -528,29 +535,42 @@ public function show(Request $request, string $student_number)
         'studentInfo.section',
         'studentInfo.studentStatus',
     ])
-    ->where('student_number', $student_number)
+    ->where('user_id', $user_id)
     ->firstOrFail();
 
-    $allViolations = Violation::with([
-        'violationType.violationCategory',
-        'recorder.adminInfo'
-    ])
-    ->where('student_number', $student_number)
-    ->effective()
-    ->latest('violation_date')
-    ->get();
+    // Retrieve records linked by user_id.
+    // Also include legacy records linked by student_number.
+    $violationQuery = function () use ($student) {
+        return Violation::where(function ($query) use ($student) {
+            $query->where('user_id', $student->user_id);
 
-$individualViolations = Violation::with([
-    'violationType.violationCategory',
-    'recorder.adminInfo',
-    'recordingSecurity.securityInfo',
-    'recordingSecurity.securityProfile',
-])
-    ->where('student_number', $student_number)
-    ->effective()
-    ->latest('violation_date')
-    ->paginate(10)
-    ->appends($request->query());
+            if (!empty($student->student_number)) {
+                $query->orWhere(function ($legacyQuery) use ($student) {
+                    $legacyQuery->whereNull('user_id')
+                        ->where('student_number', $student->student_number);
+                });
+            }
+        })->effective();
+    };
+
+    $allViolations = $violationQuery()
+        ->with([
+            'violationType.violationCategory',
+            'recorder.adminInfo',
+        ])
+        ->latest('violation_date')
+        ->get();
+
+    $individualViolations = $violationQuery()
+        ->with([
+            'violationType.violationCategory',
+            'recorder.adminInfo',
+            'recordingSecurity.securityInfo',
+            'recordingSecurity.securityProfile',
+        ])
+        ->latest('violation_date')
+        ->paginate(10)
+        ->appends($request->query());
 
     $totalViolations = $allViolations->count();
 
@@ -561,7 +581,7 @@ $individualViolations = Violation::with([
         ) === 0)
         ->count();
 
-    $sanctionRecords = StudentSanctionRecord::where('student_number', $student_number)->get();
+    $sanctionRecords = StudentSanctionRecord::where('student_number', $user_id)->get();
 
     $outstandingSanctions = $sanctionRecords
         ->filter(fn ($r) => strcasecmp((string) $r->status, 'Completed') !== 0)
@@ -589,7 +609,7 @@ $individualViolations = Violation::with([
 
     $summary = $allViolations
         ->groupBy(function (Violation $violation) use ($typeIdByName) {
-            $resolvedId = optional($violation->violationType)->violation_type_id;
+            $resolvedId = $violation->resolvedViolationType()?->violation_type_id;
 
             if ($resolvedId !== null) {
                 return 'type:' . $resolvedId;
@@ -604,6 +624,7 @@ $individualViolations = Violation::with([
         })
         ->map(function ($records) {
             $latest = $records->first();
+            $resolvedType = $latest->resolvedViolationType();
             $offenseLevel = $this->formatOffenseLevel($records->count());
 
             $disciplinarySanction = DisciplinarySanction::where(
@@ -637,11 +658,9 @@ $individualViolations = Violation::with([
                 : (($isProhibitedClothing || $disciplinarySanction) ? 'Sanction' : 'Unknown');
 
             return [
-                'category' => optional(optional($latest->violationType)->violationCategory)->category_name,
-                // Human-readable type name. The `violation_type` column stores the
-                // TYPE ID, so printing it directly showed numbers like "10"/"24".
-                // The relationship is the source of truth; Security does the same.
-                'violation_type' => optional($latest->violationType)->violation_type ?? $latest->violation_type,
+'category' => $resolvedType?->violationCategory?->category_name ?? '-',
+
+'violation_type' => $resolvedType?->violation_type ?? 'Unknown Violation',
                 'offense_level' => $offenseLevel,
                 'status' => $sanctionRequest?->status ?? 'No Request',
                 'violation_status' => $violationStatus,
@@ -968,6 +987,12 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
 
             app(ProhibitedClothingServiceBalanceService::class)
                 ->processEffectiveViolation($violation);
+
+            // A newly confirmed Prohibited Clothing violation joins the
+            // student's existing consolidated request instead of opening a
+            // second one.
+            app(\App\Services\ProhibitedClothingSanctionRequestService::class)
+                ->attachNewlyConfirmedViolation($violation);
 
             // Persist any captured/uploaded evidence using the existing
             // evidence subsystem (private storage, evidence codes, security

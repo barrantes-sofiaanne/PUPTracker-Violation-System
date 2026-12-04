@@ -168,6 +168,8 @@
 
                                                 data-sanction="{{ e($request->resolved_sanction_description) }}"
 
+                                                data-service-sanction="{{ !empty($request->resolved_is_service_sanction) ? '1' : '0' }}"
+
                                                 data-description="{{ e($request->resolved_violation_description) }}"
 
                                                 data-bs-toggle="modal"
@@ -977,137 +979,70 @@
             </div>
 
             <div class="modal-body admin-modal-body">
-
-                <div class="mb-2"><strong>Student Number:</strong> <span id="requestModalStudent">-</span></div>
-
-                <div class="mb-2"><strong>Violation Type:</strong> <span id="requestModalViolation">-</span></div>
-
-                <div class="mb-3"><strong>Offense Level:</strong> <span id="requestModalOffense">-</span></div>
-
-
-
-                <div class="mb-3">
-
-                    <label class="form-label fw-semibold">Violation Remarks</label>
-
-                    <div class="border rounded p-3 bg-light" id="requestModalDescription"></div>
-
-                </div>
-
-
-
-                <div class="mb-3">
-
-                    <label class="form-label fw-semibold">Sanction Details</label>
-
-                    <div class="border rounded p-3 bg-light" id="requestModalSanction"></div>
-
-                </div>
-
-
-
-                <form id="approveSanctionRequestForm" method="POST" class="mb-2">
-
-                    @csrf
-
-                   <label for="modal_notification_date"
-       class="form-label fw-semibold">
-    Date Assigned (shown in Student Sanction Record)
-</label>
-
-<input
-    type="date"
-    id="modal_notification_date"
-    name="notification_date"
-    class="form-control"
-    required
->
-
-                    <small class="text-muted">The selected date will be shown in the student's Sanction Record tab.</small>
-
-                    <label for="modal_deadline_date" class="form-label fw-semibold mt-3">Deadline (if needed)</label>
-
-                    <input type="date" id="modal_deadline_date" name="deadline_date" class="form-control">
-
-                    <small class="text-muted">Optional completion deadline shown to the student.</small>
-
-
-
-                    {{-- Community Service / Campus Service assignment fields.*
-
-                            Hidden by default; the modal shows and requires them only*
-
-                            when the reviewed sanction is a service sanction. --}}
-
-                    <div id="serviceAssignmentFields" class="d-none">
-
-                        <label for="modal_designated_office" class="form-label fw-semibold mt-3">Designated Office <span class="text-danger">\*</span></label>
-
-                        <input type="text" id="modal_designated_office" name="designated_office" class="form-control" placeholder="e.g. Office of Student Affairs" maxlength="255" disabled>
-
-                        <small class="text-muted">Office where the student will render the service.</small>
-
-                        <label for="modal_starting_date" class="form-label fw-semibold mt-3">Starting Date <span class="text-danger">\*</span></label>
-
-                        <input type="date" id="modal_starting_date" name="starting_date" class="form-control" disabled>
-
-                        <small class="text-muted">Date the student is authorized to start rendering the service.</small>
-
+                <div class="rounded-3 border bg-light-subtle p-3 mb-3">
+                    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+                        <div><div class="small text-muted text-uppercase fw-semibold">Student</div><div class="fw-semibold fs-6" id="requestModalStudent">-</div></div>
+                        <span class="badge text-bg-light border" id="requestModalOffense">-</span>
                     </div>
-
-                </form>
-
-            </div>
-
-<div class="modal-footer admin-modal-footer d-flex flex-column align-items-stretch gap-3">
-<form
-    id="declineSanctionRequestForm"
-    method="POST"
-    class="me-auto"
->
-    @csrf
-
-    <div class="mb-3">
-        <label
-            for="declineRequestReason"
-            class="form-label fw-semibold"
-        >
-            Reason for Declining
-            <span class="text-danger">*</span>
-        </label>
-
-        <textarea
-            id="declineRequestReason"
-            name="decline_reason"
-            class="form-control"
-            rows="3"
-            minlength="5"
-            maxlength="2000"
-            placeholder="Explain why this sanction request is being declined..."
-            required
-        ></textarea>
-
-        <small class="text-muted">
-            This reason will be saved and made available to the student.
-        </small>
-    </div>
-
-    <button type="submit" class="admin-btn admin-btn-danger">
-        <i class="bi bi-x-circle me-1"></i>
-        Decline
-    </button>
-</form>
-
-
-
-<div class="d-flex gap-2 justify-content-end">
-                    <button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Close</button>
-
-                    <button type="submit" form="approveSanctionRequestForm" class="admin-btn admin-btn-success" id="approveSanctionRequestBtn">Approve & Notify</button>
-
+                    <div class="small text-muted">Violation Type</div><div class="fw-semibold" id="requestModalViolation">-</div>
                 </div>
-
+                <div class="mb-3">
+                    <label class="form-label fw-semibold mb-2">Incident Details</label>
+                    <div class="border rounded-3 p-3 bg-white small" id="requestModalDescription" style="max-height: 180px; overflow-y: auto; white-space: pre-wrap;">No remarks recorded.</div>
+                    <div class="form-text">For consolidated Dress Code requests, this section lists each linked confirmed incident.</div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label fw-semibold mb-2">Sanction Summary</label>
+                    <div class="border rounded-3 p-3 bg-light" id="requestModalSanction">No matching sanction is configured yet.</div>
+                    <div id="requestModalServiceNotice" class="alert alert-info py-2 px-3 mt-2 mb-0 d-none small">
+                        <i class="bi bi-info-circle me-1"></i>This request follows the service-assignment workflow. Enter the office and authorized starting date before approval.
+                    </div>
+                </div>
+                <form id="approveSanctionRequestForm" method="POST" class="border rounded-3 p-3 bg-light-subtle">
+                    @csrf
+                    <div class="fw-semibold mb-3"><i class="bi bi-calendar-check me-2"></i>Assignment Schedule</div>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="modal_notification_date" class="form-label fw-semibold">Date Assigned <span class="text-danger">*</span></label>
+                            <input type="date" id="modal_notification_date" name="notification_date" class="form-control" required>
+                            <div class="form-text">Date shown in the student's Sanction Record.</div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="modal_deadline_date" class="form-label fw-semibold">Completion Deadline</label>
+                            <input type="date" id="modal_deadline_date" name="deadline_date" class="form-control">
+                            <div class="form-text">Optional deadline for completing the sanction.</div>
+                        </div>
+                    </div>
+                    <div id="serviceAssignmentFields" class="d-none border-top mt-3 pt-3">
+                        <div class="fw-semibold mb-3"><i class="bi bi-building me-2"></i>Service Assignment Details</div>
+                        <div class="mb-3">
+                            <label for="modal_designated_office" class="form-label fw-semibold">Designated Office <span class="text-danger">*</span></label>
+                            <input type="text" id="modal_designated_office" name="designated_office" class="form-control" placeholder="e.g. Office of Student Affairs" maxlength="255" disabled>
+                            <div class="form-text">Office or campus unit where the student must render the assigned service.</div>
+                        </div>
+                        <div>
+                            <label for="modal_starting_date" class="form-label fw-semibold">Starting Date <span class="text-danger">*</span></label>
+                            <input type="date" id="modal_starting_date" name="starting_date" class="form-control" disabled>
+                            <div class="form-text">First date the student is authorized to begin rendering service.</div>
+                        </div>
+                    </div>
+                </form>
             </div>
+
+<div class="modal-footer admin-modal-footer d-flex flex-column flex-sm-row align-items-stretch align-items-sm-center justify-content-between gap-2">
+    <button type="button" class="admin-btn admin-btn-neutral order-1 order-sm-1" data-bs-dismiss="modal">
+        <i class="bi bi-arrow-left me-1"></i> Close
+    </button>
+
+    <div class="d-flex flex-column flex-sm-row gap-2 order-2 order-sm-2 ms-sm-auto">
+        <button type="button" class="admin-btn admin-btn-danger" id="openDeclineReasonBtn">
+            <i class="bi bi-x-circle me-1"></i> Decline Request
+        </button>
+        <button type="submit" form="approveSanctionRequestForm" class="admin-btn admin-btn-success" id="approveSanctionRequestBtn">
+            <i class="bi bi-check-circle me-1"></i> Approve & Notify
+        </button>
+    </div>
+</div>
 
         </div>
 
@@ -1116,6 +1051,65 @@
 </div>
 
 
+
+{{-- Decline reason is collected separately to keep the review modal focused. --}}
+<div class="modal fade admin-modal" id="declineSanctionReasonModal" tabindex="-1" aria-labelledby="declineSanctionReasonModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content admin-modal-content">
+            <div class="modal-header admin-modal-header">
+                <h5 class="modal-title admin-modal-title" id="declineSanctionReasonModalLabel">Decline Sanction Request</h5>
+                <button type="button" class="btn-close admin-modal-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form id="declineSanctionRequestForm" method="POST">
+                @csrf
+                <div class="modal-body admin-modal-body">
+                    <div class="alert alert-warning small">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        The student will be notified and can view the reason for this decision.
+                    </div>
+                    <label for="declineRequestReason" class="form-label fw-semibold">
+                        Reason for Declining <span class="text-danger">*</span>
+                    </label>
+                    <textarea id="declineRequestReason" name="decline_reason" class="form-control" rows="4"
+                        minlength="5" maxlength="2000"
+                        placeholder="Explain why this sanction request is being declined..." required></textarea>
+                    <div class="form-text">Provide a clear explanation (at least 5 characters).</div>
+                </div>
+                <div class="modal-footer admin-modal-footer d-flex flex-column flex-sm-row justify-content-between gap-2">
+                    <button type="button" class="admin-btn admin-btn-neutral" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="admin-btn admin-btn-danger">
+                        <i class="bi bi-arrow-right-circle me-1"></i> Continue
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+{{-- Final confirmation prevents accidental declines. --}}
+<div class="modal fade admin-modal" id="confirmDeclineSanctionModal" tabindex="-1" aria-labelledby="confirmDeclineSanctionModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content admin-modal-content">
+            <div class="modal-header admin-modal-header">
+                <h5 class="modal-title admin-modal-title" id="confirmDeclineSanctionModalLabel">Confirm Decline</h5>
+                <button type="button" class="btn-close admin-modal-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body admin-modal-body">
+                <div class="text-center py-2">
+                    <i class="bi bi-exclamation-circle text-danger fs-1"></i>
+                    <p class="fw-semibold mt-3 mb-1">Are you sure you want to decline this request?</p>
+                    <p class="text-muted small mb-0">This action will notify the student and cannot be undone from this screen.</p>
+                </div>
+            </div>
+            <div class="modal-footer admin-modal-footer d-flex flex-column flex-sm-row justify-content-between gap-2">
+                <button type="button" class="admin-btn admin-btn-neutral" id="backToDeclineReasonBtn">Go Back</button>
+                <button type="button" class="admin-btn admin-btn-danger" id="confirmDeclineSanctionBtn">
+                    <i class="bi bi-x-circle me-1"></i> Yes, Decline Request
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
 
 {{-- Reopen completed sanction modal.*
 
@@ -1719,6 +1713,53 @@ document.addEventListener('DOMContentLoaded', function () {
     const declineForm = document.getElementById('declineSanctionRequestForm');
 
     const rejectProofForm = document.getElementById('rejectProofForm');
+    const reviewModalEl = document.getElementById('sanctionRequestReviewModal');
+    const declineReasonModalEl = document.getElementById('declineSanctionReasonModal');
+    const confirmDeclineModalEl = document.getElementById('confirmDeclineSanctionModal');
+    const openDeclineReasonBtn = document.getElementById('openDeclineReasonBtn');
+    const confirmDeclineBtn = document.getElementById('confirmDeclineSanctionBtn');
+    const backToDeclineReasonBtn = document.getElementById('backToDeclineReasonBtn');
+    let declineSubmissionConfirmed = false;
+
+    if (backToDeclineReasonBtn && confirmDeclineModalEl && declineReasonModalEl) {
+        backToDeclineReasonBtn.addEventListener('click', function () {
+            confirmDeclineModalEl.addEventListener('hidden.bs.modal', function reopenReason() {
+                bootstrap.Modal.getOrCreateInstance(declineReasonModalEl).show();
+            }, { once: true });
+            bootstrap.Modal.getOrCreateInstance(confirmDeclineModalEl).hide();
+        });
+    }
+
+    if (openDeclineReasonBtn && declineForm && reviewModalEl && declineReasonModalEl) {
+        openDeclineReasonBtn.addEventListener('click', function () {
+            reviewModalEl.addEventListener('hidden.bs.modal', function showDeclineReason() {
+                bootstrap.Modal.getOrCreateInstance(declineReasonModalEl).show();
+            }, { once: true });
+            bootstrap.Modal.getOrCreateInstance(reviewModalEl).hide();
+        });
+    }
+
+    if (declineForm && declineReasonModalEl && confirmDeclineModalEl) {
+        declineForm.addEventListener('submit', function (event) {
+            if (declineSubmissionConfirmed) return;
+            event.preventDefault();
+            if (!declineForm.reportValidity()) return;
+
+            declineReasonModalEl.addEventListener('hidden.bs.modal', function showFinalConfirmation() {
+                bootstrap.Modal.getOrCreateInstance(confirmDeclineModalEl).show();
+            }, { once: true });
+            bootstrap.Modal.getOrCreateInstance(declineReasonModalEl).hide();
+        });
+    }
+
+    if (confirmDeclineBtn && declineForm) {
+        confirmDeclineBtn.addEventListener('click', function () {
+            declineSubmissionConfirmed = true;
+            confirmDeclineBtn.disabled = true;
+            confirmDeclineBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span> Declining...';
+            declineForm.submit();
+        });
+    }
 
 const dateInput = document.getElementById('modal_notification_date');
     const today = new Date().toISOString().split('T')[0];
@@ -1796,6 +1837,13 @@ const dateInput = document.getElementById('modal_notification_date');
             approveForm.action = approveUrlTemplate.replace('__REQUEST_ID__', requestId);
 
             declineForm.action = declineUrlTemplate.replace('__REQUEST_ID__', requestId);
+            declineSubmissionConfirmed = false;
+            if (confirmDeclineBtn) {
+                confirmDeclineBtn.disabled = false;
+                confirmDeclineBtn.innerHTML = '<i class="bi bi-x-circle me-1"></i> Yes, Decline Request';
+            }
+            const declineReason = document.getElementById('declineRequestReason');
+            if (declineReason) declineReason.value = '';
 
 
 
@@ -1816,16 +1864,18 @@ const dateInput = document.getElementById('modal_notification_date');
             // required ONLY for those two sanction types.*
 
             const sanctionText = String(button.dataset.sanction || '').toLowerCase();
+            const isServiceSanction =
+                button.dataset.serviceSanction === '1' ||
+                sanctionText.includes('community service') ||
+                sanctionText.includes('campus service') ||
+                sanctionText.includes('student-assistance service') ||
+                sanctionText.includes('student assistance service');
 
-const isServiceSanction =
-
-    sanctionText.includes('community service') ||
-
-    sanctionText.includes('campus service') ||
-
-    sanctionText.includes('student-assistance service') ||
-
-    sanctionText.includes('student assistance service');            const serviceWrap = document.getElementById('serviceAssignmentFields');
+            const serviceWrap = document.getElementById('serviceAssignmentFields');
+            const serviceNotice = document.getElementById('requestModalServiceNotice');
+            if (serviceNotice) {
+                serviceNotice.classList.toggle('d-none', !isServiceSanction);
+            }
 
             if (serviceWrap) {
 

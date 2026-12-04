@@ -95,6 +95,75 @@ class StudentSanctionRecord extends Model
         'reopened_at' => 'datetime',
     ];
 
+    /**
+     * Whether this deployment's table already carries the identity column.
+     */
+    public static function supportsUserId(): bool
+    {
+        return Schema::hasColumn((new static)->getTable(), 'user_id');
+    }
+
+    /**
+     * Create a sanction record, stamping the owning account id when the schema
+     * supports it. Sanctions for a student without a student number must still
+     * be assignable.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    public static function createWithIdentity(array $attributes, ?User $student = null): static
+    {
+        if ($student !== null) {
+            $attributes['student_number'] = array_key_exists('student_number', $attributes)
+                ? $attributes['student_number']
+                : $student->student_number;
+
+            if (! array_key_exists('user_id', $attributes) && static::supportsUserId()) {
+                $attributes['user_id'] = (int) $student->user_id;
+            }
+        }
+
+        return static::query()->create($attributes);
+    }
+
+    /**
+     * The student behind this record: the account id first, the legacy student
+     * number only as a fallback.
+     */
+    public function resolveStudent(): ?User
+    {
+        return $this->student ?? $this->studentByNumber;
+    }
+
+    /**
+     * Scope to sanction records owned by the given student account.
+     *
+     * Identity is `users_tbl.user_id`; the student number is legacy display
+     * data and may be NULL. A NULL-numbered account never matches by number,
+     * so two such accounts can never see each other's records.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder  $query
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeOwnedBy($query, User $student)
+    {
+        return $query->where(function ($owned) use ($student): void {
+            $hasUserId = static::supportsUserId();
+
+            if ($hasUserId) {
+                $owned->where('user_id', (int) $student->user_id);
+            }
+
+            if ($student->student_number !== null && $student->student_number !== '') {
+                $hasUserId
+                    ? $owned->orWhere('student_number', $student->student_number)
+                    : $owned->where('student_number', $student->student_number);
+            } elseif (! $hasUserId) {
+                // No identity column and no student number: match nothing.
+                $owned->whereRaw('1 = 0');
+            }
+        });
+    }
+
     /*
     |--------------------------------------------------------------------------
     | Proof-of-completion workflow

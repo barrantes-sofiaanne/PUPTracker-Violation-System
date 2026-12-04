@@ -49,17 +49,18 @@ document.addEventListener("DOMContentLoaded", function () {
 
         e.preventDefault();
 
-        const studentNumber = button.dataset.studentNumber;
+        // Get the student's internal user ID instead of student number.
+        const userId = button.dataset.userId;
 
-        if (!studentNumber) {
+        if (!userId) {
             console.error(
-                "View Record button is missing data-student-number:",
+                "View Record button is missing data-user-id:",
                 button,
             );
 
             content.innerHTML = `
             <div class="alert alert-danger">
-                Unable to identify this student's record.
+                Unable to identify this student's account.
                 Please refresh the page and try again.
             </div>
         `;
@@ -71,8 +72,7 @@ document.addEventListener("DOMContentLoaded", function () {
         modal.show();
 
         loadStudentHistory(
-            window.ViolationRoutes.studentHistory +
-                encodeURIComponent(studentNumber),
+            window.ViolationRoutes.studentHistory + encodeURIComponent(userId),
         );
     });
 

@@ -46,16 +46,13 @@ class StudentDashboardController extends Controller
         $recentViolations = Violation::with([
                 'violationType.violationCategory'
             ])
-            ->where('student_number', $user->student_number)
+            ->ownedBy($user)
             ->effective()
             ->orderByDesc('violation_date')
             ->take(self::VIOLATION_PREVIEW_LIMIT)
             ->get();
 
-        $totalViolations = Violation::where(
-                'student_number',
-                $user->student_number
-            )
+        $totalViolations = Violation::ownedBy($user)
             ->effective()
             ->count();
 
@@ -74,17 +71,14 @@ class StudentDashboardController extends Controller
                 'violation.violationType',
                 'assignedSanction',
             ])
-            ->where('student_number', $user->student_number)
+            ->ownedBy($user)
             ->whereNotNull('deadline_date')
             ->where('status', '!=', StudentSanctionRecord::STATUS_COMPLETED)
             ->orderBy('deadline_date')
             ->take(self::DEADLINE_LIMIT)
             ->get();
 
-        $overdueDeadlineCount = StudentSanctionRecord::where(
-                'student_number',
-                $user->student_number
-            )
+        $overdueDeadlineCount = StudentSanctionRecord::ownedBy($user)
             ->whereNotNull('deadline_date')
             ->where('status', '!=', StudentSanctionRecord::STATUS_COMPLETED)
             ->whereDate('deadline_date', '<', now()->toDateString())

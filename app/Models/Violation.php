@@ -109,6 +109,40 @@ public function getIsEffectiveAttribute(): bool
 
 
     /**
+     * Scope: only the violations owned by one student account.
+     *
+     * Identity is `user_id`; legacy rows that only carry the student number
+     * still resolve to their owner. A student with no number never matches by
+     * number, so two NULL-numbered accounts can never see each other's rows.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder  $query
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeOwnedBy($query, User $student)
+    {
+        $hasUserId = \Illuminate\Support\Facades\Schema::hasColumn('violation_tbl', 'user_id');
+        $number = $student->student_number;
+
+        return $query->where(function ($owned) use ($hasUserId, $number, $student): void {
+            if ($hasUserId) {
+                $owned->where('user_id', (int) $student->user_id);
+            }
+
+            if ($number !== null && $number !== '') {
+                if ($hasUserId) {
+                    $owned->orWhere(function ($legacy) use ($number): void {
+                        $legacy->whereNull('user_id')->where('student_number', $number);
+                    });
+                } else {
+                    $owned->where('student_number', $number);
+                }
+            } elseif (! $hasUserId) {
+                $owned->whereRaw('1 = 0');
+            }
+        });
+    }
+
+    /**
      * Scope: ONLY violations that count toward the official record, dashboards,
      * reports, offense levels, and the student module. Pending (awaiting admin
      * confirmation) and denied rows are excluded.
@@ -275,6 +309,31 @@ public function getOffenseLevelAttribute(): string
     public function student(): BelongsTo
     {
         return $this->belongsTo(User::class, 'user_id', 'user_id');
+    }
+
+    /**
+     * The account behind this violation.
+     *
+     * `user_id` is authoritative; a legacy row that only carries a student
+     * number still resolves, and a student without a number is never guessed.
+     */
+    public function resolveStudent(): ?User
+    {
+        return $this->student ?? $this->studentByNumber();
+    }
+
+    private function studentByNumber(): ?User
+    {
+        $number = $this->student_number;
+
+        if ($number === null || trim((string) $number) === '') {
+            return null;
+        }
+
+        return User::query()
+            ->where('student_number', $number)
+            ->orderBy('user_id')
+            ->first();
     }
 
     /*
