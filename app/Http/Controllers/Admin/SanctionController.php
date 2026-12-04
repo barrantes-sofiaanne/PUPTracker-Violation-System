@@ -5,7 +5,6 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\DisciplinarySanction;
-use App\Models\Notification;
 use App\Models\SanctionProof;
 use App\Models\SanctionRequest;
 use App\Models\StudentSanctionRecord;
@@ -41,23 +40,24 @@ class SanctionController extends Controller
             ->orderBy('violation_type')
             ->get();
 
-        $requests = SanctionRequest::with(['student', 'studentByNumber', 'violationType.violationCategory'])
+        $requestRelations = ['student', 'studentByNumber', 'violationType.violationCategory'];
+
+        if (SanctionRequest::supportsViolationLinks()) {
+            $requestRelations[] = 'violations';
+        }
+
+        $requests = SanctionRequest::with($requestRelations)
             ->where('is_active', true)
             ->latest('request_date')
             ->paginate(15, ['*'], 'requests_page')
             ->withQueryString();
 
-        /*
-         * Do NOT filter on `violation.violationType`: the consolidated
-         * Prohibited Clothing record resolves its type through the linked
-         * violation (which may only carry the legacy `violation_type` raw
-         * value), or through its assigned disciplinary sanction. A hard
-         * `whereHas('violation.violationType')` would silently drop those
-         * records from the Admin list.
-         */
+        // Do not require a linked violation type here. Consolidated
+        // Prohibited Clothing obligations may resolve their type through the
+        // assigned sanction/service obligation rather than this relationship.
         $studentSanctionsQuery = StudentSanctionRecord::with([
-            'violation.violationType.violationCategory',
-            'assignedSanction.violationType.violationCategory',
+            'violation.violationType',
+            'assignedSanction.violationType',
             'student',
             'studentByNumber',
             'completionReviewer',
@@ -65,19 +65,18 @@ class SanctionController extends Controller
         $recordSearch = trim((string) request('record_search', ''));
         if ($recordSearch !== '') {
             $studentSanctionsQuery->where(function ($query) use ($recordSearch) {
-                $query->where('student_number', 'like', '%' . $recordSearch . '%');
-
-                if (StudentSanctionRecord::supportsUserId()) {
-                    $query->orWhereHas('student', function ($studentQuery) use ($recordSearch) {
+                $query->where('student_number', 'like', '%' . $recordSearch . '%')
+                    ->orWhereHas('student', function ($studentQuery) use ($recordSearch) {
                         $studentQuery->where('first_name', 'like', '%' . $recordSearch . '%')
                             ->orWhere('last_name', 'like', '%' . $recordSearch . '%');
-                    });
-                }
-
-                $query->orWhereHas('studentByNumber', function ($studentQuery) use ($recordSearch) {
-                    $studentQuery->where('first_name', 'like', '%' . $recordSearch . '%')
-                        ->orWhere('last_name', 'like', '%' . $recordSearch . '%');
-                })
+                    })
+                    ->orWhereHas('studentByNumber', function ($studentQuery) use ($recordSearch) {
+                        $studentQuery->where('first_name', 'like', '%' . $recordSearch . '%')
+                            ->orWhere('last_name', 'like', '%' . $recordSearch . '%');
+                    })
+                    ->orWhereHas('violation.violationType', function ($violationTypeQuery) use ($recordSearch) {
+                        $violationTypeQuery->where('violation_type', 'like', '%' . $recordSearch . '%');
+                    })
                     ->orWhereHas('assignedSanction.violationType', function ($violationTypeQuery) use ($recordSearch) {
                         $violationTypeQuery->where('violation_type', 'like', '%' . $recordSearch . '%');
                     });
@@ -105,30 +104,13 @@ class SanctionController extends Controller
         $recordViolationTypeId = request('record_violation_type');
         if (!empty($recordViolationTypeId)) {
             $recordViolationTypeId = (int) $recordViolationTypeId;
-            $typeName = ViolationType::query()
-                ->whereKey($recordViolationTypeId)
-                ->value('violation_type');
 
-            $studentSanctionsQuery->where(function ($query) use ($recordViolationTypeId, $typeName) {
-                // 1. Linked violation's FK.
+            $studentSanctionsQuery->where(function ($query) use ($recordViolationTypeId) {
                 $query->whereHas('violation', function ($violationQuery) use ($recordViolationTypeId) {
                     $violationQuery->where('violation_type_id', $recordViolationTypeId);
-                })
-                    // 2. Linked violation's legacy raw `violation_type` column.
-                    ->orWhereHas('violation', function ($violationQuery) use ($recordViolationTypeId, $typeName) {
-                        $violationQuery->whereNull('violation_type_id')
-                            ->where(function ($raw) use ($recordViolationTypeId, $typeName) {
-                                $raw->where('violation_type', (string) $recordViolationTypeId);
-
-                                if ($typeName !== null && $typeName !== '') {
-                                    $raw->orWhere('violation_type', $typeName);
-                                }
-                            });
-                    })
-                    // 3. Assigned disciplinary sanction's violation type.
-                    ->orWhereHas('assignedSanction', function ($sanctionQuery) use ($recordViolationTypeId) {
-                        $sanctionQuery->where('violation_type_id', $recordViolationTypeId);
-                    });
+                })->orWhereHas('assignedSanction', function ($sanctionQuery) use ($recordViolationTypeId) {
+                    $sanctionQuery->where('violation_type_id', $recordViolationTypeId);
+                });
             });
         }
 
@@ -161,28 +143,10 @@ class SanctionController extends Controller
                 )
                 : '';
 
-            $latestViolation = null;
-            if ($student) {
-                $latestViolation = Violation::query()
-                    ->where('user_id', (int) $student->user_id)
-                    ->where('violation_type_id', $request->violation_type_id)
-                    ->effective()
-                    ->latest('violation_date')
-                    ->orderByDesc('violation_id')
-                    ->first();
-
-                // Fall back to legacy rows that only carry a student number.
-                if (! $latestViolation && $student->student_number) {
-                    $latestViolation = Violation::query()
-                        ->whereNull('user_id')
-                        ->where('student_number', $student->student_number)
-                        ->where('violation_type_id', $request->violation_type_id)
-                        ->effective()
-                        ->latest('violation_date')
-                        ->orderByDesc('violation_id')
-                        ->first();
-                }
-            }
+            $latestViolation = $this->latestViolationFor(
+                $student,
+                (int) $request->violation_type_id
+            );
 
             if ($policy->appliesToType($request->violationType)) {
                 $effectiveOffense = $studentId > 0
@@ -236,10 +200,32 @@ class SanctionController extends Controller
 
     public function showRequest(SanctionRequest $sanctionRequest)
     {
-        $sanctionRequest->load(['student', 'studentByNumber', 'violationType.violationCategory']);
+        $relations = ['student', 'studentByNumber', 'violationType.violationCategory'];
+
+        if (SanctionRequest::supportsViolationLinks()) {
+            $relations[] = 'violations';
+        }
+
+        $sanctionRequest->load($relations);
 
         $student = $sanctionRequest->resolveStudent();
-        $latestViolation = $this->latestViolationFor($student, (int) $sanctionRequest->violation_type_id);
+
+        $latestViolation = $this->latestViolationFor(
+            $student,
+            (int) $sanctionRequest->violation_type_id
+        );
+
+        // Every violation carried by this request. A legacy request without
+        // association rows still shows its newest matching violation.
+        $linkedViolations = SanctionRequest::supportsViolationLinks()
+            && $sanctionRequest->relationLoaded('violations')
+                ? $sanctionRequest->violations
+                    ->sortBy([
+                        ['violation_date', 'asc'],
+                        ['violation_id', 'asc'],
+                    ])
+                    ->values()
+                : collect($latestViolation !== null ? [$latestViolation] : []);
 
         $studentId = (int) ($student?->user_id ?? 0);
         $offenseLevel = $studentId > 0
@@ -303,7 +289,6 @@ class SanctionController extends Controller
                 'sanction_request' => 'This sanction request has already been processed.',
             ]);
         }
-    $student = $sanctionRequest->resolveStudent();
 
         // Identity is users_tbl.user_id; a student without a student number is
         // still fully approvable.
@@ -369,167 +354,74 @@ class SanctionController extends Controller
             ? Carbon::parse($validated['starting_date'])->startOfDay()
             : null;
 
-        DB::transaction(function () use ($sanctionRequest, $adminId, $scheduledDate, &$deadlineDate, $designatedOffice, $startingDate): void {
-           $student = $sanctionRequest->resolveStudent();
-$violationType = $sanctionRequest->violationType;
-
-if (!$student || !$violationType) {
-    throw ValidationException::withMessages([
-        'sanction_request' => 'This request cannot be processed because student or violation details are missing.',
-    ]);
-}
-
-if (! $student->isActiveAccount()) {
-    throw ValidationException::withMessages([
-        'sanction_request' => 'This sanction cannot be created because the student account is inactive.',
-    ]);
-}
-
-            $latestViolation = $this->latestViolationFor($student, (int) $violationType->violation_type_id);
-
-            if (!$latestViolation) {
-                throw ValidationException::withMessages([
-                    'sanction_request' => 'No matching violation record was found for this request.',
-                ]);
-            }
-
-            $offenseLevel = app(\App\Services\OffenseNumberService::class)
-                ->currentOffenseLevel(
-                    (int) $student->user_id,
-                    (int) $violationType->violation_type_id
-                );
+        $dateAssignedMessage = ' Date Assigned: ' . $scheduledDate->format('M d, Y') . '.';
 
         $deadlineMessage = $deadlineDate
             ? ' Deadline to Complete: ' . $deadlineDate->format('M d, Y') . '.'
             : '';
 
-                if (! $record) {
-                    throw ValidationException::withMessages([
-                        'sanction_request' => 'No outstanding Prohibited Clothing service obligation is available to schedule.',
-                    ]);
-                }
-            } else {
-            $pendingRecord = StudentSanctionRecord::ownedBy($student)
-                ->where('violation_id', $latestViolation->violation_id)
-                ->where(function ($q) {
-                    $q->where('status', StudentSanctionRecord::STATUS_PENDING)
-                        ->orWhere('status', StudentSanctionRecord::STATUS_IN_PROGRESS)
-                        ->orWhere('status', StudentSanctionRecord::STATUS_OVERDUE);
-                })
-                ->latest('record_id')
-                ->first();
+        if ($designatedOffice && $startingDate) {
+            // Service sanctions: tell the student where and when to render service.
+            $notificationMessage =
+                'Your sanction request has been approved. '
+                . 'Please review your Sanction Record tab for the details '
+                . 'of your assigned service.'
+                . $dateAssignedMessage
+                . ' Designated Office: ' . $designatedOffice . '.'
+                . ' Starting Date: ' . $startingDate->format('M d, Y') . '.'
+                . $deadlineMessage;
+        } else {
+            // Other sanctions: direct the student to the note and personal intervention.
+            $notificationMessage =
+                'Your sanction request has been approved. '
+                . 'Please open the Sanction Record tab in your account '
+                . 'and read the note regarding your assigned sanction. '
+                . 'You are required to visit the Office of Student Services '
+                . 'for personal intervention.'
+                . $dateAssignedMessage
+                . $deadlineMessage;
+        }
 
-            if ($pendingRecord) {
-                $pendingRecord->update([
-                    'assigned_sanction_id' => $assignedSanction?->disciplinary_sanction_id,
+        try {
+            /*
+             * ONE shared implementation. Approving a consolidated Prohibited
+             * Clothing request processes every eligible linked violation and
+             * settles the cumulative obligation with a SINGLE sanction record;
+             * every other type keeps its individual record-per-violation flow.
+             */
+            app(\App\Services\SanctionRequestDecisionService::class)->finalize(
+                $sanctionRequest,
+                \App\Services\SanctionRequestDecisionService::DECISION_APPROVED,
+                'admin',
+                $adminId,
+                'the Office of Student Services',
+                'Administrator',
+                [
                     'assigned_by_admin_id' => $adminId,
                     'date_assigned' => now(),
                     'deadline_date' => $deadlineDate,
-                    // Service assignment (null for non-service sanctions).
                     'designated_office' => $designatedOffice,
                     'starting_date' => $startingDate,
-                    // Approving assigns the sanction — it is now in progress.
-                    'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
-                ]);
-            } else {
-                $recordAttributes = [
-                    'student_number' => $student->student_number,
-                    'violation_id' => $latestViolation->violation_id,
-                    'assigned_sanction_id' => $assignedSanction?->disciplinary_sanction_id,
-                    'assigned_by_admin_id' => $adminId,
-                    'date_assigned' => now(),
-                    'deadline_date' => $deadlineDate,
-                    'designated_office' => $designatedOffice,
-                    'starting_date' => $startingDate,
-                ];
-
-                if (StudentSanctionRecord::supportsUserId()) {
-                    $recordAttributes['user_id'] = (int) $student->user_id;
-                }
-
-                StudentSanctionRecord::create($recordAttributes);
-            }
-            }
-
-            $sanctionRequest->update([
-                'is_active' => false,
-                'status' => 'Approved',
-                'approved_by_admin_id' => $adminId,
-                'approved_at' => now(),
-            ]);
-
-            try {
-$dateAssignedMessage = ' Date Assigned: '
-    . $scheduledDate->format('M d, Y') . '.';
-
-$serviceMessage = $designatedOffice
-    ? ' Designated Office: ' . $designatedOffice . '.'
-        . ($startingDate
-            ? ' Starting Date: ' . $startingDate->format('M d, Y') . '.'
-            : '')
-    : '';
-
-
-$deadlineMessage = $deadlineDate
-    ? ' Deadline to Complete: ' . $deadlineDate->format('M d, Y') . '.'
-    : '';
-
-if ($designatedOffice && $startingDate) {
-    // Service sanctions: tell the student where and when to render service.
-    $serviceMessage = ' Designated Office: ' . $designatedOffice . '.'
-        . ' Starting Date: ' . $startingDate->format('M d, Y') . '.';
-
-    $notificationMessage =
-        'Your sanction request has been approved. '
-        . 'Please review your Sanction Record tab for the details '
-        . 'of your assigned service.'
-        . ' Date Assigned: ' . $scheduledDate->format('M d, Y') . '.'
-        . $serviceMessage
-        . $deadlineMessage;
-} else {
-    // Other sanctions: direct the student to the note and personal intervention.
-    $notificationMessage =
-        'Your sanction request has been approved. '
-        . 'Please open the Sanction Record tab in your account '
-        . 'and read the note regarding your assigned sanction. '
-        . 'You are required to visit the Office of Student Services '
-        . 'for personal intervention.'
-        . ' Date Assigned: ' . $scheduledDate->format('M d, Y') . '.'
-        . $deadlineMessage;
-}
-
-app(\App\Services\StudentNotificationService::class)->create(
-    studentNumber: (string) ($student->student_number ?? ''),
-    type: 'sanction',
-    title: 'Sanction Request Approved',
-    message: $notificationMessage,
-    targetType: 'sanction_request',
-    targetId: (int) $sanctionRequest->request_id,
-    userId: (int) $student->user_id,
-);
-
-            } catch (\Throwable $e) {
-                // Notification must never break the approval.
-            }
-
-            AuditLog::create([
-                'actor_type' => 'admin',
-                'actor_id' => $adminId,
-                'action' => 'Approve',
-                'module' => 'Sanction Requests',
-                'description' => 'Approved sanction request #' . $sanctionRequest->request_id . ' for student ' . ($student->student_number ?? 'User ID ' . $student->user_id)
-                    . ($designatedOffice ? ' with designated office "' . $designatedOffice . '"' : '')
-                    . ($startingDate ? ' starting ' . $startingDate->format('Y-m-d') : '')
-                    . ($deadlineDate ? ' with deadline ' . $deadlineDate->format('Y-m-d') : '') . '.',
-            ]);
-        });
+                ],
+                $notificationMessage
+            );
+        } catch (ValidationException $e) {
+            return back()->withErrors($e->errors());
+        }
 
         return back()->with('success', 'Sanction request approved and added to the student sanction tab.');
     }
-   public function declineRequest(
+
+public function declineRequest(
     Request $request,
     SanctionRequest $sanctionRequest
 ): RedirectResponse {
+    if (!$sanctionRequest->is_active) {
+        return back()->withErrors([
+            'sanction_request' => 'This sanction request has already been processed.',
+        ]);
+    }
+
     $validated = $request->validate([
         'decline_reason' => [
             'required',
@@ -540,6 +432,7 @@ app(\App\Services\StudentNotificationService::class)->create(
     ]);
 
     $reason = trim($validated['decline_reason']);
+    $adminId = Auth::guard('admin')->id();
 
     DB::transaction(function () use (
         $sanctionRequest,
@@ -555,13 +448,10 @@ app(\App\Services\StudentNotificationService::class)->create(
             'approved_by_admin_id' => $adminId,
             'approved_at' => now(),
         ]);
-    }
 
         if ($student) {
             try {
-                app(
-                    \App\Services\StudentNotificationService::class
-                )->create(
+                app(\App\Services\StudentNotificationService::class)->create(
                     studentNumber: (string) ($student->student_number ?? ''),
                     type: 'sanction',
                     title: 'Sanction Request Declined',
@@ -589,8 +479,12 @@ app(\App\Services\StudentNotificationService::class)->create(
         ]);
     });
 
-    return back()->with('success', 'Sanction request declined and the student was notified.');
+    return back()->with(
+        'success',
+        'Sanction request declined and the student was notified.'
+    );
 }
+
     public function acceptProof(StudentSanctionRecord $studentSanctionRecord): RedirectResponse
     {
         $studentSanctionRecord->loadMissing('assignedSanction');
@@ -638,6 +532,7 @@ app(\App\Services\StudentNotificationService::class)->create(
 
             try {
                 $recordStudent = $studentSanctionRecord->resolveStudent();
+
                 app(\App\Services\StudentNotificationService::class)->create(
                     studentNumber: (string) ($recordStudent?->student_number ?? $studentSanctionRecord->student_number ?? ''),
                     type: 'sanction',
@@ -722,6 +617,7 @@ app(\App\Services\StudentNotificationService::class)->create(
 
             try {
                 $recordStudent = $studentSanctionRecord->resolveStudent();
+
                 app(\App\Services\StudentNotificationService::class)->create(
                     studentNumber: (string) ($recordStudent?->student_number ?? $studentSanctionRecord->student_number ?? ''),
                     type: 'sanction',
@@ -825,9 +721,12 @@ app(\App\Services\StudentNotificationService::class)->create(
 
             $notificationRecord = $studentSanctionRecord;
             $recordStudent = $studentSanctionRecord->resolveStudent();
+
             if ($mergedIntoActiveObligation) {
                 $userId = (int) ($recordStudent?->user_id ?? 0);
-                $activeObligation = $policy->openObligation($userId);
+                $activeObligation = $userId > 0
+                    ? $policy->openObligation($userId)
+                    : null;
                 if ($activeObligation?->record_id) {
                     $notificationRecord = StudentSanctionRecord::query()
                         ->find((int) $activeObligation->record_id) ?? $studentSanctionRecord;
@@ -916,6 +815,7 @@ app(\App\Services\StudentNotificationService::class)->create(
 
             try {
                 $recordStudent = $studentSanctionRecord->resolveStudent();
+
                 app(\App\Services\StudentNotificationService::class)->create(
                     studentNumber: (string) ($recordStudent?->student_number ?? $studentSanctionRecord->student_number ?? ''),
                     type: 'sanction',
@@ -992,8 +892,7 @@ private function isServiceSanctionText(string $sanction): bool
     }
 
     /**
-     * The newest effective violation of one type for the student, using
-     * `user_id` first and the student number as a legacy fallback.
+     * The newest effective violation of one type for the student.
      */
     private function latestViolationFor(?User $student, int $violationTypeId): ?Violation
     {
@@ -1001,29 +900,48 @@ private function isServiceSanctionText(string $sanction): bool
             return null;
         }
 
-        $violation = Violation::query()
+        return Violation::query()
             ->with('violationType')
-            ->where('user_id', (int) $student->user_id)
+            ->ownedBy($student)
             ->where('violation_type_id', $violationTypeId)
             ->effective()
             ->latest('violation_date')
             ->orderByDesc('violation_id')
             ->first();
+    }
 
-        // Legacy rows only carry a student number.
-        if (! $violation && $student->student_number) {
-            $violation = Violation::query()
-                ->with('violationType')
-                ->whereNull('user_id')
-                ->where('student_number', $student->student_number)
-                ->where('violation_type_id', $violationTypeId)
-                ->effective()
-                ->latest('violation_date')
-                ->orderByDesc('violation_id')
-                ->first();
+    /**
+     * Human-readable list of every violation carried by the request. A
+     * consolidated Prohibited Clothing request shows all of them, not just the
+     * newest row.
+     */
+    private function violationDescriptionFor(
+        SanctionRequest $sanctionRequest,
+        ?Violation $latestViolation
+    ): string {
+        if (SanctionRequest::supportsViolationLinks()
+            && $sanctionRequest->relationLoaded('violations')
+            && $sanctionRequest->violations->isNotEmpty()) {
+            return $sanctionRequest->violations
+                ->sortBy([
+                    ['violation_date', 'asc'],
+                    ['violation_id', 'asc'],
+                ])
+                ->map(function (Violation $violation): string {
+                    $status = ucfirst(strtolower((string) ($violation->status ?: 'confirmed')));
+                    $date = $violation->violation_date
+                        ? Carbon::parse($violation->violation_date)->format('M d, Y')
+                        : 'Date unavailable';
+
+                    return '#' . $violation->violation_id
+                        . ' - ' . $date
+                        . ' (' . $status . '): '
+                        . ($violation->description ?: 'No remarks recorded.');
+                })
+                ->implode("\n");
         }
 
-        return $violation;
+        return $latestViolation?->description ?? 'No remarks recorded.';
     }
 
     /**

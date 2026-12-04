@@ -364,10 +364,7 @@ class StudentSanctionRecord extends Model
     /**
      * Whether this deployment's table already carries the identity column.
      */
-    public static function supportsUserId(): bool
-    {
-        return Schema::hasColumn((new static)->getTable(), 'user_id');
-    }
+
 
     /**
      * The owning student account. `users_tbl.user_id` is authoritative; the
@@ -391,10 +388,7 @@ class StudentSanctionRecord extends Model
      * The student behind this record: the account id first, the legacy student
      * number only as a fallback.
      */
-    public function resolveStudent(): ?User
-    {
-        return $this->student ?? $this->studentByNumber;
-    }
+
 
     /**
      * Scope to sanction records owned by the given student account.
@@ -402,25 +396,6 @@ class StudentSanctionRecord extends Model
      * @param  \Illuminate\Database\Eloquent\Builder  $query
      * @return \Illuminate\Database\Eloquent\Builder
      */
-    public function scopeOwnedBy($query, User $student)
-    {
-        return $query->where(function ($owned) use ($student): void {
-            $hasUserId = static::supportsUserId();
-
-            if ($hasUserId) {
-                $owned->where('user_id', (int) $student->user_id);
-            }
-
-            if ($student->student_number !== null && $student->student_number !== '') {
-                $hasUserId
-                    ? $owned->orWhere('student_number', $student->student_number)
-                    : $owned->where('student_number', $student->student_number);
-            } elseif (! $hasUserId) {
-                // No identity column and no student number: match nothing.
-                $owned->whereRaw('1 = 0');
-            }
-        });
-    }
 
     /**
      * Resolve the violation type for this sanction record using the
