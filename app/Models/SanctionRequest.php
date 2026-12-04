@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -27,18 +28,7 @@ class SanctionRequest extends Model
 
     public $timestamps = false;
 
-  protected $fillable = [
-    'user_id',
-    'student_number',
-    'violation_type_id',
-    'request_date',
-    'is_active',
-    'status',
-    'approved_by_admin_id',
-    'approved_at',
-    'decline_reason',
-'is_resubmission',
-];
+
 
     protected $casts = [
         'is_active' => 'boolean',
@@ -62,63 +52,124 @@ class SanctionRequest extends Model
         );
     }
 
-    /**
-     * Whether this deployment's table already carries the identity column.
-     */
-    public static function supportsUserId(): bool
-    {
-        return Schema::hasColumn((new static)->getTable(), 'user_id');
+
+protected $fillable = [
+    'user_id',
+    'student_number',
+    'violation_type_id',
+    'request_date',
+    'is_active',
+    'status',
+    'approved_by_admin_id',
+    'approved_at',
+    'decline_reason',
+    'is_resubmission',
+];
+
+public function student(): BelongsTo
+{
+    return $this->belongsTo(User::class, 'user_id', 'user_id');
+}
+
+public function studentByNumber(): BelongsTo
+{
+    return $this->belongsTo(User::class, 'student_number', 'student_number');
+}
+
+public function violations(): BelongsToMany
+{
+    return $this->belongsToMany(
+        Violation::class,
+        'sanction_request_violations_tbl',
+        'request_id',
+        'violation_id',
+        'request_id',
+        'violation_id'
+    );
+}
+
+/*
+|--------------------------------------------------------------------------
+| Student identity
+|--------------------------------------------------------------------------
+|
+| `users_tbl.user_id` is the authoritative identity. The student number is
+| legacy/display data and may be NULL (accounts created through the identity
+| provider), so every lookup falls back to it only when `user_id` cannot be
+| resolved.
+|--------------------------------------------------------------------------
+*/
+
+/**
+ * Whether this deployment's table already carries the identity column.
+ * Older/partial schemas (and the legacy test fixtures) do not.
+ */
+public static function supportsUserId(): bool
+{
+    return Schema::hasColumn((new static)->getTable(), 'user_id');
+}
+
+/**
+ * Whether the grouped-violation pivot exists.
+ */
+public static function supportsViolationLinks(): bool
+{
+    return Schema::hasTable('sanction_request_violations_tbl');
+}
+
+/**
+ * Create a request, stamping the owning account id when the schema supports
+ * it. A student without a student number still gets a fully usable request.
+ *
+ * @param  array<string, mixed>  $attributes
+ */
+public static function createWithIdentity(array $attributes, ?User $student = null): static
+{
+    if ($student !== null) {
+        $attributes['student_number'] = array_key_exists('student_number', $attributes)
+            ? $attributes['student_number']
+            : $student->student_number;
+
+        if (! array_key_exists('user_id', $attributes) && static::supportsUserId()) {
+            $attributes['user_id'] = (int) $student->user_id;
+        }
     }
 
-    /**
-     * The owning student account. `users_tbl.user_id` is authoritative; the
-     * student number is legacy display data and may be NULL.
-     */
-    public function student(): BelongsTo
-    {
-        return $this->belongsTo(User::class, 'user_id', 'user_id');
-    }
+    return static::query()->create($attributes);
+}
 
-    /**
-     * Legacy lookup by student number, for rows written before the identity
-     * column existed.
-     */
-    public function studentByNumber(): BelongsTo
-    {
-        return $this->belongsTo(User::class, 'student_number', 'student_number');
-    }
+/**
+ * The student behind this request: the account id first, the legacy student
+ * number only as a fallback.
+ */
+public function resolveStudent(): ?User
+{
+    return $this->student ?? $this->studentByNumber;
+}
 
-    /**
-     * The student behind this request: the account id first, the legacy student
-     * number only as a fallback.
-     */
-    public function resolveStudent(): ?User
-    {
-        return $this->student ?? $this->studentByNumber;
-    }
+/**
+ * Scope to active requests owned by the given student.
+ *
+ * @param  \Illuminate\Database\Eloquent\Builder  $query
+ * @return \Illuminate\Database\Eloquent\Builder
+ */
+public function scopeOwnedBy($query, User $student)
+{
+    return $query->where(function ($owned) use ($student): void {
+        $hasUserId = static::supportsUserId();
 
-    /**
-     * Scope to requests owned by the given student account.
-     *
-     * @param  \Illuminate\Database\Eloquent\Builder  $query
-     * @return \Illuminate\Database\Eloquent\Builder
-     */
-    public function scopeOwnedBy($query, User $student)
-    {
-        return $query->where(function ($owned) use ($student): void {
-            $hasUserId = static::supportsUserId();
+        if ($hasUserId) {
+            $owned->where('user_id', (int) $student->user_id);
+        }
 
-            if ($hasUserId) {
-                $owned->where('user_id', (int) $student->user_id);
-            }
-
-            if ($student->student_number !== null && $student->student_number !== '') {
-                $hasUserId
-                    ? $owned->orWhere('student_number', $student->student_number)
-                    : $owned->where('student_number', $student->student_number);
-            } elseif (! $hasUserId) {
-                $owned->whereRaw('1 = 0');
-            }
-        });
-    }
+        if ($student->student_number !== null && $student->student_number !== '') {
+            $hasUserId
+                ? $owned->orWhere('student_number', $student->student_number)
+                : $owned->where('student_number', $student->student_number);
+        } elseif (! $hasUserId) {
+            // No identity column and no student number: match nothing.
+            $owned->whereRaw('1 = 0');
+        }
+    });
+}
 }
