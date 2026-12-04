@@ -520,11 +520,17 @@
 
                                             @endif
                                             @if($record->is_prohibited_clothing_service)
-                                                <div class="small fw-semibold mt-1">
-                                                    Offense: {{ $record->prohibited_clothing_offense_number
-                                                        ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number)
-                                                        : '—' }}
-                                                    · {{ $record->outstanding_service_hours }} Hours Outstanding
+                                                <div class="sanction-meta-list mt-2">
+                                                    <div class="sanction-meta-item">
+                                                        <span class="sanction-meta-label">Offense Level</span>
+                                                        <strong class="sanction-meta-value">{{ $record->prohibited_clothing_offense_number
+                                                            ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number)
+                                                            : '—' }}</strong>
+                                                    </div>
+                                                    <div class="sanction-meta-item">
+                                                        <span class="sanction-meta-label">Outstanding Hours</span>
+                                                        <strong class="sanction-meta-value">{{ number_format((float) $record->outstanding_service_hours, 2) }} hrs</strong>
+                                                    </div>
                                                 </div>
                                             @endif
 
@@ -766,6 +772,12 @@
         data-violation="{{ $record->violation_type_display }}"
 
         data-sanction="{{ optional($record->assignedSanction)->disciplinary_sanction ?? 'N/A' }}"
+        data-offense-level="{{ $record->is_prohibited_clothing_service && $record->prohibited_clothing_offense_number
+            ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number)
+            : 'N/A' }}"
+        data-outstanding-hours="{{ $record->is_prohibited_clothing_service
+            ? number_format((float) $record->outstanding_service_hours, 2) . ' hours'
+            : 'N/A' }}"
 
         data-status="{{ $record->status ?? 'N/A' }}"
 
@@ -1402,7 +1414,8 @@
                         <section class="proof-details-panel" aria-label="Sanction details">
                             <h6 class="proof-section-title"><i class="bi bi-clipboard2-check me-2"></i>Sanction Details</h6>
                             <div class="proof-detail"><span>Violation</span><strong id="reviewProofViolation">—</strong></div>
-                            <div class="proof-detail"><span>Disciplinary Sanction</span><strong id="reviewProofSanction">—</strong></div>
+                            <div class="proof-detail"><span>Offense Level</span><strong id="reviewProofOffenseLevel">—</strong></div>
+                            <div class="proof-detail"><span>Outstanding Hours</span><strong id="reviewProofOutstandingHours">—</strong></div>
                             <div class="proof-detail"><span>Current Status</span><strong id="reviewProofStatus">—</strong></div>
                             <div class="proof-detail"><span>Date Assigned</span><strong id="reviewProofAssignedDate">—</strong></div>
                             <div class="proof-detail"><span>Deadline</span><strong id="reviewProofDeadline">—</strong></div>
@@ -1490,6 +1503,34 @@
 
 
 
+
+
+<style>
+    .sanction-meta-list {
+        display: grid;
+        gap: 0.35rem;
+        min-width: 145px;
+    }
+    .sanction-meta-item {
+        display: flex;
+        flex-direction: column;
+        gap: 0.05rem;
+        line-height: 1.3;
+    }
+    .sanction-meta-label {
+        color: #766b63;
+        font-size: 0.72rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.035em;
+    }
+    .sanction-meta-value {
+        color: #332923;
+        font-size: 0.9rem;
+        font-weight: 600;
+    }
+</style>
+
 @endsection
 
 
@@ -1556,7 +1597,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const studentDisplay = document.getElementById('reviewProofStudent');
     const violationDisplay = document.getElementById('reviewProofViolation');
-    const sanctionDisplay = document.getElementById('reviewProofSanction');
+    const offenseLevelDisplay = document.getElementById('reviewProofOffenseLevel');
+    const outstandingHoursDisplay = document.getElementById('reviewProofOutstandingHours');
     const statusDisplay = document.getElementById('reviewProofStatus');
     const assignedDateDisplay = document.getElementById('reviewProofAssignedDate');
     const deadlineDisplay = document.getElementById('reviewProofDeadline');
@@ -1584,7 +1626,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
             studentDisplay.textContent = button.dataset.student || '—';
             violationDisplay.textContent = button.dataset.violation || 'N/A';
-            sanctionDisplay.textContent = button.dataset.sanction || 'N/A';
+            offenseLevelDisplay.textContent = button.dataset.offenseLevel || 'N/A';
+            outstandingHoursDisplay.textContent = button.dataset.outstandingHours || 'N/A';
             statusDisplay.textContent = button.dataset.status || 'N/A';
             assignedDateDisplay.textContent = button.dataset.assignedDate || 'N/A';
             deadlineDisplay.textContent = button.dataset.deadline || 'N/A';
