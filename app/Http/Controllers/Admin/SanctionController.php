@@ -17,6 +17,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class SanctionController extends Controller
@@ -42,7 +43,7 @@ class SanctionController extends Controller
 
         $requestRelations = ['student', 'studentByNumber', 'violationType.violationCategory'];
 
-        if (SanctionRequest::supportsViolationLinks()) {
+        if ($this->supportsViolationLinks()) {
             $requestRelations[] = 'violations';
         }
 
@@ -202,7 +203,7 @@ class SanctionController extends Controller
     {
         $relations = ['student', 'studentByNumber', 'violationType.violationCategory'];
 
-        if (SanctionRequest::supportsViolationLinks()) {
+        if ($this->supportsViolationLinks()) {
             $relations[] = 'violations';
         }
 
@@ -217,7 +218,7 @@ class SanctionController extends Controller
 
         // Every violation carried by this request. A legacy request without
         // association rows still shows its newest matching violation.
-        $linkedViolations = SanctionRequest::supportsViolationLinks()
+        $linkedViolations = $this->supportsViolationLinks()
             && $sanctionRequest->relationLoaded('violations')
                 ? $sanctionRequest->violations
                     ->sortBy([
@@ -848,7 +849,16 @@ public function declineRequest(
      * Service sanction (the only types that carry a designated office and a
      * starting date).
      */
-private function isServiceSanctionText(string $sanction): bool
+    /**
+     * Check whether the grouped-request pivot exists before loading linked violations.
+     * This keeps the controller compatible with databases before the grouping migration.
+     */
+    private function supportsViolationLinks(): bool
+    {
+        return Schema::hasTable('sanction_request_violations_tbl');
+    }
+
+    private function isServiceSanctionText(string $sanction): bool
 {
     $text = strtolower(trim($sanction));
 
@@ -919,7 +929,7 @@ private function isServiceSanctionText(string $sanction): bool
         SanctionRequest $sanctionRequest,
         ?Violation $latestViolation
     ): string {
-        if (SanctionRequest::supportsViolationLinks()
+        if ($this->supportsViolationLinks()
             && $sanctionRequest->relationLoaded('violations')
             && $sanctionRequest->violations->isNotEmpty()) {
             return $sanctionRequest->violations
