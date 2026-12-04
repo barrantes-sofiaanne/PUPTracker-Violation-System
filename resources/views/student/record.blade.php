@@ -3114,6 +3114,15 @@
         $sanctionRequest->is_active ?? false
     );
 
+    // Resolve assignment state from the request itself; do not rely on
+    // an undefined view variable.
+    $hasAssignedSanction = (bool) (
+        data_get($sanctionRequest, 'assigned_sanction_id')
+        ?? data_get($sanctionRequest, 'sanction_id')
+        ?? data_get($sanctionRequest, 'assignedSanction.id')
+        ?? false
+    );
+
 $rowSanctionStatus = $hasAssignedSanction
     ? 'assigned'
     : (
