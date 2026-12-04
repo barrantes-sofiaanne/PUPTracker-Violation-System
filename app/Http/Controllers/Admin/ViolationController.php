@@ -763,13 +763,10 @@ public function searchStudents(Request $request)
 
     return response()->json($students->map(function (User $student) {
         return [
+            'user_id' => (int) $student->user_id,
             'student_number' => $student->student_number,
             'first_name' => $student->first_name,
             'last_name' => $student->last_name,
-            // PUPTracker ACCOUNT status. The client uses this to warn/warn-off
-            // recording a violation for an inactive student BEFORE the wizard
-            // ends. It is a UI convenience only — the server re-checks the same
-            // rule in StoreViolationRequest and rejects the submission either way.
             'account_active' => $student->isActiveAccount(),
             'program' => [
                 'program_name' => $student->studentInfo?->program?->program_name,
