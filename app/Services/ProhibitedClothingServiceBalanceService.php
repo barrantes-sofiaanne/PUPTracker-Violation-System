@@ -152,7 +152,7 @@ class ProhibitedClothingServiceBalanceService
                     $effective->whereNull('status')
                         ->orWhere('status', Violation::STATUS_CONFIRMED);
                 })
-                ->where('created_at', '>', $latestCompletedAt)
+                ->where('violation_date', '>', $latestCompletedAt)
                 ->orderByDesc('violation_date')
                 ->orderByDesc('violation_id');
 
