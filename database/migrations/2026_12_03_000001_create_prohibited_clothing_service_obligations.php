@@ -61,13 +61,12 @@ return new class extends Migration
             });
         }
 
-        $mergedIndexExists = collect(
-            Schema::getIndexes('prohibited_clothing_service_obligations')
-        )->contains(fn (array $index): bool => in_array(
-            'merged_into_obligation_id',
-            array_map('strtolower', (array) ($index['columns'] ?? [])),
-            true
-        ));
+        $mergedIndexExists = collect(Schema::getIndexes('prohibited_clothing_service_obligations'))
+            ->contains(fn (array $index): bool => in_array(
+                'merged_into_obligation_id',
+                array_map('strtolower', (array) ($index['columns'] ?? [])),
+                true
+            ));
 
         if (! $mergedIndexExists) {
             Schema::table('prohibited_clothing_service_obligations', function (Blueprint $table): void {

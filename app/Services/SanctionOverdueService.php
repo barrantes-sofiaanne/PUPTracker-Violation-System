@@ -55,10 +55,11 @@ class SanctionOverdueService
      */
     protected function notifyOverdue(StudentSanctionRecord $record): void
     {
-        $studentNumber = (string) $record->student_number;
+        $student = $record->resolveStudent();
+        $studentNumber = (string) ($student?->student_number ?? $record->student_number ?? '');
         $deadline = $record->deadline_date?->format('M d, Y');
 
-        if ($studentNumber === '') {
+        if ($studentNumber === '' && ! $student) {
             return;
         }
 
@@ -70,13 +71,13 @@ class SanctionOverdueService
                 message: 'Your disciplinary sanction has passed its deadline (' . ($deadline ?? 'N/A') . ') and has not been marked as completed. Please contact the appropriate administrator.',
                 targetType: 'sanction_request',
                 targetId: (int) $record->record_id,
+                userId: $student ? (int) $student->user_id : null,
             );
         } catch (\Throwable $e) {
             // Notification must never break the sweep.
         }
 
         try {
-            $student = $record->student;
             $studentLabel = $student
                 ? trim(($student->first_name ?? '') . ' ' . ($student->last_name ?? ''))
                 : $studentNumber;
@@ -84,7 +85,7 @@ class SanctionOverdueService
             app(\App\Services\AdminNotificationService::class)->create(
                 type: 'sanction_overdue',
                 title: 'Sanction Overdue',
-                message: 'Sanction record #' . $record->record_id . ' for student ' . $studentLabel . ' (' . $studentNumber . ') is overdue.',
+                message: 'Sanction record #' . $record->record_id . ' for student ' . $studentLabel . ' (' . ($studentNumber !== '' ? $studentNumber : 'User ID ' . ($student?->user_id ?? '?')) . ') is overdue.',
                 targetType: 'sanction_record',
                 targetId: (int) $record->record_id,
             );

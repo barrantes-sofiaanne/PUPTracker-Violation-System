@@ -3343,7 +3343,7 @@ $rowDate = \Carbon\Carbon::parse(
 
                             <td>
 
-                                {{ optional(optional($record->violation)->violationType)->violation_type ?? 'N/A' }}
+                                {{ $record->violation_type_display }}
                                 @if($record->is_prohibited_clothing_service && $record->prohibited_clothing_offense_number)
                                     <div class="small text-muted">
                                         {{ app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number) }}
@@ -3504,7 +3504,7 @@ $rowDate = \Carbon\Carbon::parse(
                                             type="button"
                                             class="btn portal-btn btn-sm submit-proof-btn"
                                             data-record-id="{{ $record->record_id }}"
-                                            data-violation="{{ optional(optional($record->violation)->violationType)->violation_type ?? 'N/A' }}"
+                                            data-violation="{{ $record->violation_type_display }}"
                                             data-sanction="{{ optional($record->assignedSanction)->disciplinary_sanction ?? 'N/A' }}"
                                             data-deadline="{{ optional($record->deadline_date)->format('M d, Y') ?? '' }}"
                                             data-record-ref="Record #{{ $record->record_id }}"

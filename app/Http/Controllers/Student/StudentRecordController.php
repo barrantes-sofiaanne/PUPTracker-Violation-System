@@ -197,7 +197,7 @@ $assignedSanctionTypeKeys = StudentSanctionRecord::with('violation')
     ->ownedBy($user)
     ->get()
     ->flatMap(function ($record) {
-$resolvedType = $record->violation?->resolvedViolationType();
+$resolvedType = $record->resolveViolationType();
 
 $resolvedTypeId = (string) ($resolvedType?->violation_type_id ?? '');
 $resolvedTypeName = (string) ($resolvedType?->violation_type ?? '');
@@ -456,6 +456,7 @@ $sanctionRecords = StudentSanctionRecord::with([
     'violation.violationType',
     'assignedSanction',
     'completionReviewer',
+    'assignedSanction.violationType',
 ])
 ->ownedBy($user)
 ->orderByDesc('date_assigned')
@@ -1378,7 +1379,9 @@ public function requestCorrection(
      */
     public function downloadProof(StudentSanctionRecord $studentSanctionRecord, Request $request)
     {
+        /** @var User $user */
         $user = Auth::user();
+
         if (! $user instanceof User || ! $this->ownsSanctionRecord($user, $studentSanctionRecord)) {
             abort(403);
         }

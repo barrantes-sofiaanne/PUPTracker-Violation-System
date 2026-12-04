@@ -22,6 +22,23 @@ class ProhibitedClothingServiceBalanceService
             && mb_strtolower(trim((string) $type->violation_type)) === mb_strtolower(self::VIOLATION_TYPE_NAME);
     }
 
+    /**
+     * The canonical "Prohibited Clothing" violation type, matched by name so
+     * the rule follows the reference data rather than assuming a fixed id.
+     */
+    public function prohibitedClothingType(): ?ViolationType
+    {
+        static $cached = null;
+
+        if ($cached === null) {
+            $cached = ViolationType::query()
+                ->whereRaw('LOWER(TRIM(violation_type)) = ?', [mb_strtolower(self::VIOLATION_TYPE_NAME)])
+                ->first();
+        }
+
+        return $cached;
+    }
+
     public function appliesToViolation(?Violation $violation): bool
     {
         return $violation !== null

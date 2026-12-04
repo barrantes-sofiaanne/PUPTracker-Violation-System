@@ -325,8 +325,8 @@ $students = User::with([
 
             $confirmed = true;
 
-            // Offense labels are derived from effective violations when read;
-            // confirming this row makes it part of that sequence.
+            // Offense labels are derived on read (OffenseNumberService); no
+            // stored sequence needs to be recomputed after confirmation.
 
             $this->notifyViolationOutcome($lockedViolation, 'confirmed');
 
@@ -782,14 +782,10 @@ public function searchStudents(Request $request)
 
     return response()->json($students->map(function (User $student) {
         return [
-            'user_id' => $student->user_id,
+            'user_id' => (int) $student->user_id,
             'student_number' => $student->student_number,
             'first_name' => $student->first_name,
             'last_name' => $student->last_name,
-            // PUPTracker ACCOUNT status. The client uses this to warn/warn-off
-            // recording a violation for an inactive student BEFORE the wizard
-            // ends. It is a UI convenience only — the server re-checks the same
-            // rule in StoreViolationRequest and rejects the submission either way.
             'account_active' => $student->isActiveAccount(),
             'program' => [
                 'program_name' => $student->studentInfo?->program?->program_name,
@@ -831,129 +827,26 @@ public function searchStudents(Request $request)
 
     public function previewViolation(Request $request): JsonResponse
     {
-$validated = $request->validate([
-    'user_id' => ['required', 'integer', 'exists:users_tbl,user_id'],
-    'student_number' => ['nullable', 'string'],
-    'violation_type_id' => ['required', 'integer', 'exists:violation_type_tbl,violation_type_id'],
-]);
-
-$student = User::where('user_id', $validated['user_id'])
-    ->whereHas('role', function ($query) {
-        $query->where('roles_name', 'Student');
-    })
-    ->firstOrFail();
-$violationType = ViolationType::with('violationCategory')
-    ->find($request->violation_type_id);
-        if (!$violationType) {
-
-            return response()->json([
-                'message' => 'Violation type not found.'
-            ], 404);
-
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Count Previous Offenses
-        |--------------------------------------------------------------------------
-        */
-
-$previousCount = Violation::where(function ($query) use ($student) {
-    $query->where('user_id', $student->user_id);
-
-    // Include older violation records that were saved without user_id.
-    if (!empty($student->student_number)) {
-        $query->orWhere(function ($legacyQuery) use ($student) {
-            $legacyQuery->whereNull('user_id')
-                ->where('student_number', $student->student_number);
-        });
-    }
-})
-->where(function ($query) use ($violationType) {
-    $query->where('violation_type', (string) $violationType->violation_type_id)
-        ->orWhere('violation_type', $violationType->violation_type);
-})
-->effective()
-->count();
-
-        /*
-        |--------------------------------------------------------------------------
-        | Determine Current Offense
-        |--------------------------------------------------------------------------
-        */
-
-        $currentOffenseNumber = $previousCount + 1;
-
-        $offenseLevel = $this->formatOffenseLevel(
-            $currentOffenseNumber
-        );
-        $offenseNumber = app(\App\Services\OffenseNumberService::class)->currentOffenseNumber(
-            (int) $request->user_id,
-            (int) $violationType->violation_type_id
-        ) + 1;
-        $policy = app(ProhibitedClothingServiceBalanceService::class);
-        if ($policy->appliesToType($violationType)) {
-            $offenseNumber = $policy->effectiveOffenseNumber(
-                (int) $request->user_id,
-                (int) $violationType->violation_type_id
-            ) + 1;
-            $offenseLevel = app(OffenseNumberService::class)
-                ->formatOffenseLevel($offenseNumber);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Find Matching Sanction
-        |--------------------------------------------------------------------------
-        */
-
-        $sanction = DisciplinarySanction::where(
-                'violation_type_id',
-                $violationType->violation_type_id
-            )
-            ->where(
-                'offense_level',
-                $offenseLevel
-            )
-            ->first();
-
-        // Fall back to the first configured sanction for this violation type so
-        // the preview sanction section is always filled when one exists.
-        if (! $sanction) {
-            $sanction = DisciplinarySanction::where(
-                'violation_type_id',
-                $violationType->violation_type_id
-            )
-            ->orderBy('disciplinary_sanction_id')
-            ->first();
-        }
-
-        if ($policy->appliesToType($violationType)) {
-            $sanction = $policy->configuredSanction(
-                (int) $violationType->violation_type_id,
-                $offenseNumber
-            );
-        }
-
-        return response()->json([
-
-           'category' => optional(
-    $violationType->violationCategory
-)->category_name,
-
-            'violation_type' => $violationType->violation_type,
-
-            'severity_level' => $violationType->severity_level,
-
-            'offense_level' => $offenseLevel,
-
-            'sanction' => $policy->appliesToType($violationType)
-                ? $policy->policySanctionText($offenseNumber)
-                : ($sanction
-                    ? $sanction->disciplinary_sanction
-                    : 'No disciplinary sanction configured.')
-
+        // Use the internal account ID as the canonical student identity.
+        // Student numbers are optional and must not block preview.
+        $validated = $request->validate([
+            'user_id' => ['required', 'integer', 'exists:users_tbl,user_id'],
+            'violation_type_id' => ['required', 'integer', 'exists:violation_type_tbl,violation_type_id'],
         ]);
+
+        $preview = app(\App\Services\ViolationRecordingService::class)
+            ->previewViolationData(
+                (int) $validated['user_id'],
+                (int) $validated['violation_type_id']
+            );
+
+        if ($preview === null) {
+            return response()->json([
+                'message' => 'Violation type not found.',
+            ], 404);
+        }
+
+        return response()->json($preview);
     }
 
     /*
@@ -1007,6 +900,12 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
 {
     $validated = $request->validated();
 
+    // Resolve the selected account by user_id. student_number is optional
+    // profile/display data and may legitimately be NULL.
+    $student = \App\Models\User::query()
+        ->findOrFail((int) $validated['user_id']);
+    $validated['student_number'] = $student->student_number;
+
     $violationType = ViolationType::findOrFail(
         $validated['violation_type_id']
     );
@@ -1021,27 +920,19 @@ public function store(\App\Http\Requests\StoreViolationRequest $request): JsonRe
             |--------------------------------------------------------------------------
             */
 
-$exists = Violation::where(function ($query) use ($validated) {
-        $query->where('user_id', $validated['user_id']);
-
-        // Check legacy rows that do not yet have user_id.
-        if (!empty($validated['student_number'])) {
-            $query->orWhere(function ($legacyQuery) use ($validated) {
-                $legacyQuery->whereNull('user_id')
-                    ->where('student_number', $validated['student_number']);
-            });
-        }
-    })
-    ->where(function ($query) use ($violationType) {
-        $query->where('violation_type', (string) $violationType->violation_type_id)
-            ->orWhere('violation_type', $violationType->violation_type);
-    })
-    ->whereDate(
-        'violation_date',
-        date('Y-m-d', strtotime($validated['violation_date']))
-    )
-    ->notDenied()
-    ->exists();
+            $exists = Violation::where('user_id', (int) $student->user_id)
+                ->where('violation_type_id', (int) $violationType->violation_type_id)
+                ->whereDate(
+                    'violation_date',
+                    date(
+                        'Y-m-d',
+                        strtotime($validated['violation_date'])
+                    )
+                )
+                // A denied violation should not block re-recording the same real
+                // incident; pending + confirmed still block a same-day duplicate.
+                ->notDenied()
+                ->exists();
 
             if ($exists) {
 
@@ -1071,10 +962,10 @@ $exists = Violation::where(function ($query) use ($validated) {
 
             $violation = Violation::create([
 
-                'user_id' => $validated['user_id'],
-    'student_number' => $validated['student_number'] ?? null,
+                'user_id' => (int) $student->user_id,
+                'student_number' => $validated['student_number'],
 
-                'violation_type' => $violationType->violation_type_id,
+                'violation_type_id' => (int) $violationType->violation_type_id,
 
                 'violation_date' => $validated['violation_date'],
 
@@ -1117,13 +1008,13 @@ $exists = Violation::where(function ($query) use ($validated) {
             // Notify the student about the recorded violation (target-aware).
             try {
                 app(\App\Services\StudentNotificationService::class)->create(
-                    studentNumber: $validated['student_number'] ?? null,
+                    studentNumber: (string) ($validated['student_number'] ?? ''),
                     type: 'violation',
                     title: 'Violation Notice',
                     message: 'A violation has been recorded against your record: ' . $violationType->violation_type . '. Please review your Student Record.',
                     targetType: 'violation',
                     targetId: (int) $violation->violation_id,
-                    userId: (int) $violation->user_id,
+                    userId: (int) $student->user_id,
                 );
             } catch (\Throwable $e) {
                 // Notification must never break the violation recording.
@@ -1139,10 +1030,12 @@ $exists = Violation::where(function ($query) use ($validated) {
 
             DB::rollBack();
 
-            // Log full technical detail server-side only; never leak internal
-            // paths/lines/messages to the client.
+            // Server-side diagnostics only: full technical detail is logged for
+            // correlation but never returned to the client, and the student
+            // number (PII) is deliberately excluded from logs.
             Log::error('Admin violation store failed', [
-                'student_number' => $request->input('student_number'),
+                'user_id' => $request->input('user_id'),
+                'violation_type_id' => $request->input('violation_type_id'),
                 'error' => $exception->getMessage(),
                 'file' => $exception->getFile(),
                 'line' => $exception->getLine(),
