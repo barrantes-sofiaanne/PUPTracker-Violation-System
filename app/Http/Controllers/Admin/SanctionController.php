@@ -131,6 +131,27 @@ class SanctionController extends Controller
             ->withQueryString();
 
         $policy = app(ProhibitedClothingServiceBalanceService::class);
+
+        // Keep the Admin Sanction tab aligned with the Student Summary.
+        // The offense number stored in the service-offense ledger is an
+        // historical snapshot; the displayed level must reflect the current
+        // eligible/confirmed violation sequence, just like the Student view.
+        $studentSanctions->getCollection()->each(function (StudentSanctionRecord $record) use ($policy): void {
+            if (! $record->is_prohibited_clothing_service) {
+                return;
+            }
+
+            $student = $record->resolveStudent();
+            $violationType = $record->resolveViolationType();
+            $userId = (int) ($student?->user_id ?? 0);
+            $typeId = (int) ($violationType?->violation_type_id ?? 0);
+
+            $currentOffenseNumber = ($userId > 0 && $typeId > 0)
+                ? $policy->effectiveOffenseNumber($userId, $typeId)
+                : null;
+
+            $record->setAttribute('admin_display_offense_number', $currentOffenseNumber);
+        });
         $requests->getCollection()->transform(function (SanctionRequest $request) use ($policy) {
             // Identity is users_tbl.user_id; the request's student number is
             // display data and may be NULL.

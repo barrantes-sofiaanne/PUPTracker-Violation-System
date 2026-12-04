@@ -523,8 +523,8 @@
                                                 <div class="sanction-meta-list mt-2">
                                                     <div class="sanction-meta-item">
                                                         <span class="sanction-meta-label">Offense Level</span>
-                                                        <strong class="sanction-meta-value">{{ $record->prohibited_clothing_offense_number
-                                                            ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number)
+                                                        <strong class="sanction-meta-value">{{ $record->admin_display_offense_number
+                                                            ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel((int) $record->admin_display_offense_number)
                                                             : '—' }}</strong>
                                                     </div>
                                                     <div class="sanction-meta-item">
@@ -772,8 +772,8 @@
         data-violation="{{ $record->violation_type_display }}"
 
         data-sanction="{{ optional($record->assignedSanction)->disciplinary_sanction ?? 'N/A' }}"
-        data-offense-level="{{ $record->is_prohibited_clothing_service && $record->prohibited_clothing_offense_number
-            ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number)
+        data-offense-level="{{ $record->is_prohibited_clothing_service && $record->admin_display_offense_number
+            ? app(\App\Services\OffenseNumberService::class)->formatOffenseLevel((int) $record->admin_display_offense_number)
             : 'N/A' }}"
         data-outstanding-hours="{{ $record->is_prohibited_clothing_service
             ? number_format((float) $record->outstanding_service_hours, 2) . ' hours'
