@@ -55,7 +55,7 @@ class SanctionRequestDecisionService
         DB::transaction(function () use ($sanctionRequest, $decision, $actorType, $actorId, $officeLabel, $auditActorLabel): void {
             $sanctionRequest->update(['is_active' => false]);
 
-            $student = $sanctionRequest->student;
+            $student = $sanctionRequest->resolveStudent();
             $violationType = $sanctionRequest->violationType;
 
             if ($student && ! $student->isActiveAccount()) {
@@ -148,7 +148,7 @@ class SanctionRequestDecisionService
                         ->first();
 
                     if (! $pendingRecord) {
-                        StudentSanctionRecord::create([
+                        $recordAttributes = [
                             'student_number' => $student->student_number,
                             'violation_id' => $latestViolation->violation_id,
                             'assigned_sanction_id' => $assignedSanction?->disciplinary_sanction_id,
@@ -159,15 +159,21 @@ class SanctionRequestDecisionService
                             'assigned_by_admin_id' => null,
                             'status' => StudentSanctionRecord::STATUS_IN_PROGRESS,
                             'date_assigned' => now(),
-                        ]);
+                        ];
+
+                        if (StudentSanctionRecord::supportsUserId()) {
+                            $recordAttributes['user_id'] = (int) $student->user_id;
+                        }
+
+                        StudentSanctionRecord::create($recordAttributes);
                     }
                 }
             }
 
-            if ($student?->student_number) {
+            if ($student) {
                 try {
                     app(StudentNotificationService::class)->create(
-                        studentNumber: $student->student_number,
+                        studentNumber: (string) ($student->student_number ?? ''),
                         type: 'sanction',
                         title: $decision === self::DECISION_APPROVED
                             ? 'Sanction Request Approved'
@@ -177,6 +183,7 @@ class SanctionRequestDecisionService
                             : 'Your sanction request was declined by ' . $officeLabel . '.',
                         targetType: 'sanction_request',
                         targetId: (int) $sanctionRequest->request_id,
+                        userId: (int) $student->user_id,
                     );
                 } catch (\Throwable $e) {
                     // Notification must never break the decision.

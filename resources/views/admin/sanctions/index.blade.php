@@ -128,15 +128,17 @@
 
                                 @forelse($requests as $request)
 
+                                    @php $requestStudent = $request->resolveStudent(); @endphp
+
                                     <tr>
 
                                         <td>
 
-                                            <strong>{{ optional($request->student)->student_number }}</strong>
+                                            <strong>{{ $requestStudent?->student_number ?? '—' }}</strong>
 
                                             <div class="text-muted small">
 
-                                                {{ optional($request->student)->first_name }} {{ optional($request->student)->last_name }}
+                                                {{ trim(($requestStudent?->first_name ?? '') . ' ' . ($requestStudent?->last_name ?? '')) }}
 
                                             </div>
 
@@ -158,7 +160,7 @@
 
                                                 data-request-id="{{ $request->request_id }}"
 
-                                                data-student="{{ optional($request->student)->student_number }}"
+                                                data-student="{{ $requestStudent?->student_number ?? ($requestStudent ? 'User ID ' . $requestStudent->user_id : '') }}"
 
                                                 data-violation="{{ optional($request->violationType)->violation_type ?? 'Unknown' }}"
 
@@ -484,21 +486,17 @@
 
                                 @forelse($studentSanctions as $record)
 
+                                    @php $recordStudent = $record->resolveStudent(); @endphp
+
                                     <tr @if((int) $record->record_id === (int) request('record_id')) class="table-warning" @endif>
 
                                         <td>
-
-                                            <strong>{{ $record->student_number }}</strong>
-
+                                            <strong>{{ $recordStudent?->student_number ?? $record->student_number ?? '—' }}</strong>
                                             <div class="text-muted small">
-
-                                                {{ optional(optional($record->violation)->student)->first_name }} {{ optional(optional($record->violation)->student)->last_name }}
-
+                                                {{ trim(($recordStudent?->first_name ?? '') . ' ' . ($recordStudent?->last_name ?? '')) }}
                                             </div>
-
                                         </td>
-
-                                        <td>{{ optional(optional($record->violation)->violationType)->violation_type ?? 'N/A' }}</td>
+                                        <td>{{ $record->violation_type_display }}</td>
 
                                         <td style="max-width: 240px; white-space: normal;">
 
@@ -740,7 +738,7 @@
 
                                                             data-record-id="{{ $record->record_id }}"
 
-                                                            data-student="{{ $record->student_number }}">
+                                                            data-student="{{ $recordStudent?->student_number ?? ($recordStudent ? 'User ID ' . $recordStudent->user_id : '') }}">
 
                                                         Reopen
 
@@ -762,9 +760,8 @@
 
         data-record-id="{{ $record->record_id }}"
 
-        data-student="{{ $record->student_number }}"
-
-        data-violation="{{ optional(optional($record->violation)->violationType)->violation_type ?? 'N/A' }}"
+        data-student="{{ $recordStudent?->student_number ?? ($recordStudent ? 'User ID ' . $recordStudent->user_id : '') }}"
+        data-violation="{{ $record->violation_type_display }}"
 
         data-sanction="{{ optional($record->assignedSanction)->disciplinary_sanction ?? 'N/A' }}"
 
@@ -860,7 +857,7 @@
 
                                                         data-record-id="{{ $record->record_id }}"
 
-                                                        data-student="{{ $record->student_number }}">
+                                                        data-student="{{ $recordStudent?->student_number ?? ($recordStudent ? 'User ID ' . $recordStudent->user_id : '') }}">
 
                                                     Reopen
 
@@ -884,8 +881,7 @@
 
                                                     data-record-id="{{ $record->record_id }}"
 
-                                                    data-student="{{ $record->student_number }}"
-
+                                                    data-student="{{ $recordStudent?->student_number ?? ($recordStudent ? 'User ID ' . $recordStudent->user_id : '') }}"
                                                     data-office="{{ $record->designated_office }}"
 
                                                     data-starting-date="{{ optional($record->starting_date)->format('Y-m-d') }}"

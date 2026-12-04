@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * @property int $record_id
@@ -58,6 +59,7 @@ class StudentSanctionRecord extends Model
     public $timestamps = false;
 
     protected $fillable = [
+        'user_id',
         'student_number',
         'violation_id',
         'assigned_sanction_id',
@@ -290,13 +292,114 @@ class StudentSanctionRecord extends Model
         );
     }
 
+    /**
+     * Whether this deployment's table already carries the identity column.
+     */
+    public static function supportsUserId(): bool
+    {
+        return Schema::hasColumn((new static)->getTable(), 'user_id');
+    }
+
+    /**
+     * The owning student account. `users_tbl.user_id` is authoritative; the
+     * student number is legacy display data and may be NULL.
+     */
     public function student(): BelongsTo
     {
-        return $this->belongsTo(
-            User::class,
-            'student_number',
-            'student_number'
-        );
+        return $this->belongsTo(User::class, 'user_id', 'user_id');
+    }
+
+    /**
+     * Legacy lookup by student number, for rows written before the identity
+     * column existed.
+     */
+    public function studentByNumber(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'student_number', 'student_number');
+    }
+
+    /**
+     * The student behind this record: the account id first, the legacy student
+     * number only as a fallback.
+     */
+    public function resolveStudent(): ?User
+    {
+        return $this->student ?? $this->studentByNumber;
+    }
+
+    /**
+     * Scope to sanction records owned by the given student account.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder  $query
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeOwnedBy($query, User $student)
+    {
+        return $query->where(function ($owned) use ($student): void {
+            $hasUserId = static::supportsUserId();
+
+            if ($hasUserId) {
+                $owned->where('user_id', (int) $student->user_id);
+            }
+
+            if ($student->student_number !== null && $student->student_number !== '') {
+                $hasUserId
+                    ? $owned->orWhere('student_number', $student->student_number)
+                    : $owned->where('student_number', $student->student_number);
+            } elseif (! $hasUserId) {
+                // No identity column and no student number: match nothing.
+                $owned->whereRaw('1 = 0');
+            }
+        });
+    }
+
+    /**
+     * Resolve the violation type for this sanction record using the
+     * established priority:
+     *
+     *   1. the linked violation (including its legacy raw `violation_type`
+     *      resolution), then
+     *   2. the assigned disciplinary sanction's violation type, then
+     *   3. "Prohibited Clothing" only when the record is positively identified
+     *      as a consolidated Prohibited Clothing service sanction, then
+     *   4. null (caller falls back to a neutral label).
+     */
+    public function resolveViolationType(): ?ViolationType
+    {
+        if ($this->violation && ($type = $this->violation->resolvedViolationType())) {
+            return $type;
+        }
+
+        if ($this->assignedSanction?->violationType) {
+            return $this->assignedSanction->violationType;
+        }
+
+        if ($this->is_prohibited_clothing_service) {
+            return app(\App\Services\ProhibitedClothingServiceBalanceService::class)
+                ->prohibitedClothingType();
+        }
+
+        return null;
+    }
+
+    /**
+     * Human-readable violation type name for this record.
+     */
+    public function getViolationTypeDisplayAttribute(): string
+    {
+        $type = $this->resolveViolationType();
+
+        return $type?->violation_type ?: 'N/A';
+    }
+
+    /**
+     * Resolved violation type id for this record, or null when unknown.
+     */
+    public function getViolationTypeIdAttribute(): ?int
+    {
+        $type = $this->resolveViolationType();
+
+        return $type ? (int) $type->violation_type_id : null;
     }
 
     public function completionReviewer(): BelongsTo

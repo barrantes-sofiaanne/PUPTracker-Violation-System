@@ -44,25 +44,19 @@ class StudentRecordController extends Controller
     ->orderBy('violation_type')
     ->get();
 
-$pendingCorrectionRequests = ViolationCorrectionRequest::where(
-    'student_number',
-    $user->student_number
-)
+$pendingCorrectionRequests = ViolationCorrectionRequest::ownedBy($user)
     ->where('status', ViolationCorrectionRequest::STATUS_PENDING)
     ->get()
     ->keyBy('violation_id');
 
-$assignedSanctionViolationIds = StudentSanctionRecord::where(
-    'student_number',
-    $user->student_number
-)
+$assignedSanctionViolationIds = StudentSanctionRecord::ownedBy($user)
     ->whereNotNull('violation_id')
     ->pluck('violation_id')
     ->mapWithKeys(fn ($id) => [(int) $id => true])
     ->all();
 
 // Latest request for each violation type drives the status shown in the log.
-$sanctionRequestsByType = SanctionRequest::where('student_number', $user->student_number)
+$sanctionRequestsByType = SanctionRequest::ownedBy($user)
     ->whereNotNull('violation_type_id')
     // An active request must take priority over any older inactive request.
     ->orderByDesc('is_active')
@@ -182,19 +176,13 @@ $violationsQuery = Violation::with([
 
 $violationSummary = [];
 
-$activeRequests = SanctionRequest::where(
-    'student_number',
-    $user->student_number
-)
+$activeRequests = SanctionRequest::ownedBy($user)
 ->where('is_active', 1)
 ->pluck('violation_type_id')
 ->map(fn ($value) => (string) $value)
 ->toArray();
 
-$approvedRequests = SanctionRequest::where(
-    'student_number',
-    $user->student_number
-)
+$approvedRequests = SanctionRequest::ownedBy($user)
 ->where('is_active', 0)
 ->where('status', 'Approved')
 ->pluck('violation_type_id')
@@ -206,10 +194,10 @@ $approvedRequests = SanctionRequest::where(
 // belongs in the Sanction Record tab only and must NOT be re-requestable
 // (including after the sanction has been completed).
 $assignedSanctionTypeKeys = StudentSanctionRecord::with('violation')
-    ->where('student_number', $user->student_number)
+    ->ownedBy($user)
     ->get()
     ->flatMap(function ($record) {
-$resolvedType = $record->violation?->resolvedViolationType();
+$resolvedType = $record->resolveViolationType();
 
 $resolvedTypeId = (string) ($resolvedType?->violation_type_id ?? '');
 $resolvedTypeName = (string) ($resolvedType?->violation_type ?? '');
@@ -465,11 +453,9 @@ $sanctionRecords = StudentSanctionRecord::with([
     'violation.violationType',
     'assignedSanction',
     'completionReviewer',
+    'assignedSanction.violationType',
 ])
-->where(
-    'student_number',
-    $user->student_number
-)
+->ownedBy($user)
 ->orderByDesc('date_assigned')
 ->get();
 
@@ -1192,7 +1178,7 @@ public function requestCorrection(
 
         $record = StudentSanctionRecord::with(['violation', 'assignedSanction'])
             ->where('record_id', $request->integer('record_id'))
-            ->where('student_number', $user->student_number)
+            ->ownedBy($user)
             ->first();
 
         if (!$record) {
@@ -1307,7 +1293,7 @@ public function requestCorrection(
                     // new auditable row with its own PROOF code + SHA-256; the
                     // uploaded original is never modified, so a resubmission
                     // cannot overwrite the previous proof object.
-                    \App\Models\SanctionProof::create([
+                    $proofAttributes = [
                         'proof_code' => $proofCode,
                         'record_id' => $record->record_id,
                         'student_number' => $record->student_number,
@@ -1316,11 +1302,16 @@ public function requestCorrection(
                         'mime_type' => $file->getMimeType(),
                         'file_size' => $file->getSize(),
                         'sha256_hash' => $sha256,
-                        'service_hours' => $proofServiceHours,
                         'notes' => $notes,
                         'status' => \App\Models\SanctionProof::STATUS_SUBMITTED,
                         'submitted_at' => now(),
-                    ]);
+                    ];
+
+                    if (\Illuminate\Support\Facades\Schema::hasColumn('sanction_proofs_tbl', 'service_hours')) {
+                        $proofAttributes['service_hours'] = $proofServiceHours;
+                    }
+
+                    \App\Models\SanctionProof::create($proofAttributes);
                 });
             } catch (\Throwable $dbFailure) {
                 // The object is already on the configured disk but nothing in the
@@ -1401,7 +1392,10 @@ public function requestCorrection(
      */
     public function downloadProof(StudentSanctionRecord $studentSanctionRecord, Request $request)
     {
-        if ((string) $studentSanctionRecord->student_number !== (string) Auth::user()->student_number) {
+        /** @var User $user */
+        $user = Auth::user();
+
+        if (! $user instanceof User || ! $this->ownsSanctionRecord($user, $studentSanctionRecord)) {
             abort(403);
         }
 
@@ -1454,8 +1448,8 @@ public function requestCorrection(
         }
 
         // Only the owning student may open their own evidence.
-        $studentNumber = Auth::user()?->student_number;
-        if ($studentNumber === null || (string) $violation->student_number !== (string) $studentNumber) {
+        $user = Auth::user();
+        if (! $user instanceof User || ! $this->ownsViolation($user, $violation)) {
             abort(403);
         }
 
@@ -1503,5 +1497,37 @@ public function requestCorrection(
 
         return $status === null
             || ! in_array(strtolower(trim((string) $status)), ['inactive', 'disabled', 'deactivated'], true);
+    }
+
+    /**
+     * Whether the authenticated student owns the given sanction record.
+     *
+     * Identity is `users_tbl.user_id`; the student number is a legacy fallback
+     * for rows written before the identity column existed.
+     */
+    private function ownsSanctionRecord(User $user, StudentSanctionRecord $record): bool
+    {
+        if (StudentSanctionRecord::supportsUserId()
+            && (int) $record->user_id === (int) $user->user_id) {
+            return true;
+        }
+
+        return $user->student_number !== null
+            && $user->student_number !== ''
+            && (string) $record->student_number === (string) $user->student_number;
+    }
+
+    /**
+     * Whether the authenticated student owns the given violation.
+     */
+    private function ownsViolation(User $user, Violation $violation): bool
+    {
+        if ((int) $violation->user_id === (int) $user->user_id) {
+            return true;
+        }
+
+        return $user->student_number !== null
+            && $user->student_number !== ''
+            && (string) $violation->student_number === (string) $user->student_number;
     }
 }

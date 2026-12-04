@@ -61,13 +61,14 @@ return new class extends Migration
             });
         }
 
-        $mergedIndexExists = DB::select(
-            "SHOW INDEX FROM prohibited_clothing_service_obligations
-             WHERE Column_name = ?",
-            ['merged_into_obligation_id']
-        );
+        $mergedIndexExists = collect(Schema::getIndexes('prohibited_clothing_service_obligations'))
+            ->contains(fn (array $index): bool => in_array(
+                'merged_into_obligation_id',
+                array_map('strtolower', (array) ($index['columns'] ?? [])),
+                true
+            ));
 
-        if (empty($mergedIndexExists)) {
+        if (! $mergedIndexExists) {
             Schema::table('prohibited_clothing_service_obligations', function (Blueprint $table): void {
                 $table->index(
                     'merged_into_obligation_id',

@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * @property int $request_id
@@ -27,6 +28,7 @@ class SanctionRequest extends Model
     public $timestamps = false;
 
   protected $fillable = [
+    'user_id',
     'student_number',
     'violation_type_id',
     'request_date',
@@ -60,12 +62,63 @@ class SanctionRequest extends Model
         );
     }
 
+    /**
+     * Whether this deployment's table already carries the identity column.
+     */
+    public static function supportsUserId(): bool
+    {
+        return Schema::hasColumn((new static)->getTable(), 'user_id');
+    }
+
+    /**
+     * The owning student account. `users_tbl.user_id` is authoritative; the
+     * student number is legacy display data and may be NULL.
+     */
     public function student(): BelongsTo
     {
-        return $this->belongsTo(
-            User::class,
-            'student_number',
-            'student_number'
-        );
+        return $this->belongsTo(User::class, 'user_id', 'user_id');
+    }
+
+    /**
+     * Legacy lookup by student number, for rows written before the identity
+     * column existed.
+     */
+    public function studentByNumber(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'student_number', 'student_number');
+    }
+
+    /**
+     * The student behind this request: the account id first, the legacy student
+     * number only as a fallback.
+     */
+    public function resolveStudent(): ?User
+    {
+        return $this->student ?? $this->studentByNumber;
+    }
+
+    /**
+     * Scope to requests owned by the given student account.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder  $query
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    public function scopeOwnedBy($query, User $student)
+    {
+        return $query->where(function ($owned) use ($student): void {
+            $hasUserId = static::supportsUserId();
+
+            if ($hasUserId) {
+                $owned->where('user_id', (int) $student->user_id);
+            }
+
+            if ($student->student_number !== null && $student->student_number !== '') {
+                $hasUserId
+                    ? $owned->orWhere('student_number', $student->student_number)
+                    : $owned->where('student_number', $student->student_number);
+            } elseif (! $hasUserId) {
+                $owned->whereRaw('1 = 0');
+            }
+        });
     }
 }

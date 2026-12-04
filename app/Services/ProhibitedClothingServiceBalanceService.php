@@ -22,6 +22,23 @@ class ProhibitedClothingServiceBalanceService
             && mb_strtolower(trim((string) $type->violation_type)) === mb_strtolower(self::VIOLATION_TYPE_NAME);
     }
 
+    /**
+     * The canonical "Prohibited Clothing" violation type, matched by name so
+     * the rule follows the reference data rather than assuming a fixed id.
+     */
+    public function prohibitedClothingType(): ?ViolationType
+    {
+        static $cached = null;
+
+        if ($cached === null) {
+            $cached = ViolationType::query()
+                ->whereRaw('LOWER(TRIM(violation_type)) = ?', [mb_strtolower(self::VIOLATION_TYPE_NAME)])
+                ->first();
+        }
+
+        return $cached;
+    }
+
     public function appliesToViolation(?Violation $violation): bool
     {
         return $violation !== null
@@ -250,6 +267,13 @@ class ProhibitedClothingServiceBalanceService
             'assigned_sanction_id' => $sanction?->disciplinary_sanction_id,
             'cumulative_service_hours' => (int) $obligation->hours_outstanding,
         ]);
+
+        // Identity is users_tbl.user_id; never rely on a possibly-NULL
+        // student_number. Stamp the owning account so the record stays linked
+        // to the student even when the number has not been assigned yet.
+        if (StudentSanctionRecord::supportsUserId()) {
+            $values['user_id'] = (int) $student->user_id;
+        }
 
         if ($record) {
             $record->update($values);

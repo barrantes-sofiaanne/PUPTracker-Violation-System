@@ -318,10 +318,8 @@ $students = User::with([
                 ->processEffectiveViolation($lockedViolation);
             $confirmed = true;
 
-            // Confirming keeps the row's chronological position. Recompute the
-            // affected student/type sequence (nothing else is touched) so
-            // every module reads the same derived labels.
-            $this->recalculateOffenseSequence($lockedViolation);
+            // Offense labels are derived on read (OffenseNumberService); no
+            // stored sequence needs to be recomputed after confirmation.
 
             $this->notifyViolationOutcome($lockedViolation, 'confirmed');
 
