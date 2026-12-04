@@ -3344,11 +3344,6 @@ $rowDate = \Carbon\Carbon::parse(
                             <td>
 
                                 {{ $record->violation_type_display }}
-                                @if($record->is_prohibited_clothing_service && $record->prohibited_clothing_offense_number)
-                                    <div class="small text-muted">
-                                        {{ app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number) }}
-                                    </div>
-                                @endif
 
                             </td>
 
@@ -3419,18 +3414,27 @@ $rowDate = \Carbon\Carbon::parse(
                                     {{-- Community/Campus Service assignment — server-side
                                          values, read-only to the student. --}}
                                     <div class="service-assignment-details mt-2">
+                                        @if($record->is_prohibited_clothing_service && $record->prohibited_clothing_offense_number)
+                                            <div class="service-assignment-row">
+                                                <span class="service-assignment-label"><i class="bi bi-layers me-1"></i>Offense Level:</span>
+                                                <span class="fw-semibold">{{ app(\App\Services\OffenseNumberService::class)->formatOffenseLevel($record->prohibited_clothing_offense_number) }}</span>
+                                            </div>
+                                        @endif
+
                                         @if($record->required_hours)
                                             <div class="service-assignment-row">
-                                                <span class="service-assignment-label"><i class="bi bi-hourglass-split me-1"></i>{{ $record->is_prohibited_clothing_service ? 'Cumulative Obligation:' : 'Required Hours:' }}</span>
+                                                <span class="service-assignment-label"><i class="bi bi-hourglass-split me-1"></i>{{ $record->is_prohibited_clothing_service ? 'Total Required Hours:' : 'Assigned Service Hours:' }}</span>
                                                 <span class="fw-semibold">{{ $record->required_hours }} hrs</span>
                                             </div>
                                         @endif
+
                                         @if($record->is_prohibited_clothing_service)
                                             <div class="service-assignment-row">
-                                                <span class="service-assignment-label"><i class="bi bi-hourglass-split me-1"></i>Outstanding:</span>
+                                                <span class="service-assignment-label"><i class="bi bi-hourglass-bottom me-1"></i>Outstanding Hours:</span>
                                                 <span class="fw-semibold">{{ $record->outstanding_service_hours }} hrs</span>
                                             </div>
                                         @endif
+
                                         <div class="service-assignment-row">
                                             <span class="service-assignment-label"><i class="bi bi-building me-1"></i>Designated Office:</span>
                                             <span class="fw-semibold">{{ $record->designated_office ?: '—' }}</span>
