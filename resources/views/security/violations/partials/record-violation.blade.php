@@ -400,6 +400,7 @@ background: #ffffff;
    be a flex column; otherwise its body cannot shrink and the footer gets pushed off-screen. */
 .security-record-modal .modal-content > form#violationForm {
     display: flex !important;
+    width: 100% !important;
     flex: 1 1 auto !important;
     flex-direction: column !important;
     min-width: 0 !important;
@@ -413,7 +414,7 @@ background: #ffffff;
     position: relative;
     z-index: 2;
 }
-.security-record-modal .modal-body {
+.security-record-modal form#violationForm > .modal-body {
     display: block !important;
     flex: 1 1 auto !important;
     min-height: 0 !important;
@@ -539,9 +540,15 @@ background: #ffffff;
      aria-labelledby="recordViolationModalLabel"
      aria-hidden="true">
 
-    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-dialog modal-xl">
 
         <div class="modal-content border-0 shadow-lg">
+            <form id="violationForm">
+                @csrf
+
+                <input type="hidden" id="selectedStudentNumber" name="student_number">
+                {{-- Stores the selected student's user ID --}}
+                <input type="hidden" id="selectedStudentId" name="student_id">
 
             <div class="modal-header text-white">
                 <div>
@@ -554,14 +561,6 @@ background: #ffffff;
 
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-
-            <form id="violationForm">
-                @csrf
-
-    <input type="hidden" id="selectedStudentNumber" name="student_number">
-
-    {{-- Stores the selected student's user ID --}}
-    <input type="hidden" id="selectedStudentId" name="student_id">
 
                 <div class="modal-body">
                     <div class="row text-center mb-4">
