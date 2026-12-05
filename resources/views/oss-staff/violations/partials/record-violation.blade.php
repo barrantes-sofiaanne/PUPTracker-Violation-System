@@ -232,7 +232,7 @@ background: #800000;
     position: relative;
     z-index: 2;
 }
-.oss-staff-record-modal .modal-body {
+.oss-staff-record-modal form#violationForm > .modal-body {
     display: block !important;
     flex: 1 1 auto !important;
     min-height: 0 !important;
@@ -358,14 +358,13 @@ background: #800000;
      aria-labelledby="recordViolationModalLabel"
      aria-hidden="true">
 
-    <div class="modal-dialog modal-xl">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
 
         <div class="modal-content border-0 shadow-lg">
+
             <form id="violationForm">
                 @csrf
-
                 <input type="hidden" id="selectedStudentNumber" name="student_number">
-
                 {{-- Stores the selected student's user ID --}}
                 <input type="hidden" id="selectedStudentId" name="student_id">
 
