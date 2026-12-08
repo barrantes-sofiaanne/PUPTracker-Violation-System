@@ -561,16 +561,15 @@ public function show(Request $request, int $user_id)
         ->latest('violation_date')
         ->get();
 
-    $individualViolations = $violationQuery()
-        ->with([
-            'violationType.violationCategory',
-            'recorder.adminInfo',
-            'recordingSecurity.securityInfo',
-            'recordingSecurity.securityProfile',
-        ])
-        ->latest('violation_date')
-        ->paginate(10)
-        ->appends($request->query());
+$individualViolations = $violationQuery()
+    ->with([
+        'violationType.violationCategory',
+        'recorder.adminInfo',
+        'recordingSecurity.securityInfo',
+    ])
+    ->latest('violation_date')
+    ->paginate(10)
+    ->appends($request->query());
 
     $totalViolations = $allViolations->count();
 
