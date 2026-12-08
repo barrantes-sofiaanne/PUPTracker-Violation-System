@@ -1873,8 +1873,9 @@ public function update(
     Request $request,
     int $user_id
 ) {
-
-        $student = $this->findStudentForEditOrFail($student_number);
+    // Resolve the student using the internal user ID.
+    // This also supports students without an assigned student number.
+    $student = $this->findStudentForEditOrFail((string) $user_id);
 
         $request->validate([
             'student_number' =>
