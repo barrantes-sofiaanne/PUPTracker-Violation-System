@@ -8,6 +8,7 @@ use App\Models\Security;
 use App\Models\User;
 use App\Models\UserManagementHistory;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class UserManagementHistoryController extends Controller
 {
@@ -15,38 +16,50 @@ class UserManagementHistoryController extends Controller
     {
         /** @var \App\Models\Admin $admin */
         $admin = auth('admin')->user();
+        abort_unless($admin, 403, 'Administrator authentication is required.');
         $isSuperAdmin = $admin->isItAdministrator();
 
-        $query = UserManagementHistory::latest('created_at');
+        abort_unless(Schema::hasTable('user_management_histories'), 503, 'User management history is not available because its database table is missing.');
+
+        $query = UserManagementHistory::query();
+        if (Schema::hasColumn('user_management_histories', 'created_at')) {
+            $query->orderByDesc('created_at');
+        }
 
         // Normal Admin: only student/security operational history is visible.
         // Admin-account lifecycle + role/permission changes are privileged and
         // are excluded server-side (not just hidden in the UI).
         if (! $isSuperAdmin) {
-            $query->where(function ($q): void {
-                $q->where('action', 'like', '%Student Account%')
-                    ->orWhere('action', 'like', '%Security Account%');
-            });
+            if (Schema::hasColumn('user_management_histories', 'action')) {
+                $query->where(function ($q): void {
+                    $q->where('action', 'like', '%Student Account%')
+                        ->orWhere('action', 'like', '%Security Account%');
+                });
+            } else {
+                // Fail closed if a legacy database is missing the privilege
+                // classification column; never expose privileged history.
+                $query->whereRaw('1 = 0');
+            }
         }
 
         // Filters.
-        if ($request->filled('action')) {
+        if ($request->filled('action') && Schema::hasColumn('user_management_histories', 'action')) {
             $query->where('action', 'like', '%' . $request->string('action')->toString() . '%');
         }
 
-        if ($request->filled('user_id')) {
+        if ($request->filled('user_id') && Schema::hasColumn('user_management_histories', 'user_id')) {
             $query->where('user_id', (int) $request->string('user_id')->toString());
         }
 
-        if ($request->filled('performed_by')) {
+        if ($request->filled('performed_by') && Schema::hasColumn('user_management_histories', 'performed_by')) {
             $query->where('performed_by', (int) $request->string('performed_by')->toString());
         }
 
-        if ($request->filled('from')) {
+        if ($request->filled('from') && Schema::hasColumn('user_management_histories', 'created_at')) {
             $query->whereDate('created_at', '>=', $request->string('from')->toString());
         }
 
-        if ($request->filled('to')) {
+        if ($request->filled('to') && Schema::hasColumn('user_management_histories', 'created_at')) {
             $query->whereDate('created_at', '<=', $request->string('to')->toString());
         }
 

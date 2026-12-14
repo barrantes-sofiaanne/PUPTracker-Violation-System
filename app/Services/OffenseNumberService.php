@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\User;
 use App\Models\Violation;
 use App\Models\ViolationType;
 use Illuminate\Support\Collection;
@@ -138,8 +139,14 @@ class OffenseNumberService
                 . ')';
         }
 
+        $identityMatch = Schema::hasColumn('violation_tbl', 'student_number')
+            ? "((offense_peer.user_id = {$alias}.user_id)"
+                . " OR (offense_peer.user_id IS NULL AND offense_peer.student_number = {$alias}.student_number)"
+                . " OR ({$alias}.user_id IS NULL AND offense_peer.student_number = {$alias}.student_number))"
+            : "(offense_peer.user_id = {$alias}.user_id)";
+
         $position = "(SELECT COUNT(*) FROM violation_tbl AS offense_peer"
-            . " WHERE offense_peer.user_id = {$alias}.user_id"
+            . " WHERE {$identityMatch}"
             . " AND {$sameBucket}"
             . " AND (offense_peer.status IS NULL OR LOWER(TRIM(offense_peer.status)) IN ({$statuses}))"
             . " AND (COALESCE(offense_peer.violation_date, {$earliest}) < COALESCE({$alias}.violation_date, {$earliest})"
@@ -173,6 +180,9 @@ class OffenseNumberService
         $typeName = (string) (ViolationType::query()
             ->whereKey($violationTypeId)
             ->value('violation_type') ?? '');
+        $studentNumber = (string) (User::query()
+            ->whereKey($userId)
+            ->value('student_number') ?? '');
 
         // Match the FK, plus legacy rows that still store the type id/name in
         // the raw `violation_type` column (before reconciliation ran).
@@ -188,7 +198,15 @@ class OffenseNumberService
         };
 
         return Violation::query()
-            ->where('user_id', $userId)
+            ->where(function ($owner) use ($userId, $studentNumber): void {
+                $owner->where('user_id', $userId);
+                if ($studentNumber !== '' && Schema::hasColumn('violation_tbl', 'student_number')) {
+                    $owner->orWhere(function ($legacyOwner) use ($studentNumber): void {
+                        $legacyOwner->whereNull('user_id')
+                            ->where('student_number', $studentNumber);
+                    });
+                }
+            })
             ->where(function ($query) use (
                 $violationTypeId,
                 $hasTypeIdColumn,
