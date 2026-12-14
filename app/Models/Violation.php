@@ -231,11 +231,8 @@ public function getViolationTypeDisplayAttribute(): string
 
 public function getOffenseLevelAttribute(): string
 {
-    // A stored label, when a legacy schema provides one, still wins.
-    if (!empty($this->attributes['offense_level'])) {
-        return (string) $this->attributes['offense_level'];
-    }
-
+    // The chronological service is authoritative. A legacy stored label may
+    // be stale, so it must not override a valid calculated offense number.
     $userId = (int) ($this->user_id ?? 0);
     $violationId = (int) ($this->violation_id ?? 0);
     $violationTypeId = (int) ($this->violation_type_id ?? 0);
@@ -249,7 +246,7 @@ public function getOffenseLevelAttribute(): string
     }
 
     if ($userId <= 0 || $violationId <= 0 || $violationTypeId <= 0) {
-        return '';
+        return (string) ($this->attributes['offense_level'] ?? '');
     }
 
     // Denied / deleted rows remain in the history but never occupy a slot.
@@ -259,7 +256,12 @@ public function getOffenseLevelAttribute(): string
         return '';
     }
 
-    return $service->offenseLevelFor($userId, $violationId, $violationTypeId);
+    $calculated = $service->offenseLevelFor($userId, $violationId, $violationTypeId);
+
+    // Fall back to the legacy label only when this row cannot be calculated.
+    return $calculated !== ''
+        ? $calculated
+        : (string) ($this->attributes['offense_level'] ?? '');
 }
 
     public function getRecordedByDisplayAttribute(): string

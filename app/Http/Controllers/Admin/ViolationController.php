@@ -223,35 +223,105 @@ $students = User::with([
      */
     protected function buildConfirmationsPayload(Request $request): array
     {
-        $violations = Violation::with([
+        $offenseFilter = trim((string) $request->input('offense', ''));
+        $categoryFilter = trim((string) $request->input('category', ''));
+        $typeFilter = trim((string) $request->input('violation_type', ''));
+
+        $query = Violation::with([
                 'student.studentInfo.program',
                 'violationType.violationCategory',
                 'recorder.adminInfo',
                 'evidence',
-                 'resubmittedFrom',
+                'resubmittedFrom',
             ])
             ->where('status', Violation::STATUS_PENDING)
             ->when($request->filled('search'), function ($query) use ($request) {
                 $search = '%' . trim($request->input('search')) . '%';
                 $query->where(function ($q) use ($search) {
                     $q->where('student_number', 'like', $search)
-                        ->orWhereHas('student', fn ($s) => $s->where('first_name', 'like', $search)->orWhere('last_name', 'like', $search))
-                        ->orWhereHas('violationType', fn ($v) => $v->where('violation_type', 'like', $search));
+                        ->orWhereHas('student', fn ($s) => $s
+                            ->where('first_name', 'like', $search)
+                            ->orWhere('last_name', 'like', $search))
+                        ->orWhereHas('violationType', fn ($v) => $v
+                            ->where('violation_type', 'like', $search));
                 });
             })
-            ->when($request->filled('from'), fn ($query) => $query->whereDate('violation_date', '>=', $request->input('from')))
-            ->when($request->filled('to'), fn ($query) => $query->whereDate('violation_date', '<=', $request->input('to')))
-            ->latest('violation_date')
+            ->when($request->filled('from'), fn ($query) => $query
+                ->whereDate('violation_date', '>=', $request->input('from')))
+            ->when($request->filled('to'), fn ($query) => $query
+                ->whereDate('violation_date', '<=', $request->input('to')));
+
+        // Use the same chronological offense calculation as the model accessor.
+        if ($offenseFilter !== '') {
+            $offenseSql = app(OffenseNumberService::class)->offenseNumberSql('violation_tbl');
+            if ($offenseFilter === '4plus') {
+                $query->whereRaw("({$offenseSql}) >= 4");
+            } elseif (in_array($offenseFilter, ['1', '2', '3'], true)) {
+                $query->whereRaw("({$offenseSql}) = ?", [(int) $offenseFilter]);
+            }
+        }
+
+        if ($typeFilter !== '' && ctype_digit($typeFilter)) {
+            $typeId = (int) $typeFilter;
+            $typeName = (string) (ViolationType::query()
+                ->whereKey($typeId)
+                ->value('violation_type') ?? '');
+
+            $query->where(function ($q) use ($typeId, $typeName) {
+                $q->where('violation_type_id', $typeId);
+                if ($typeName !== '') {
+                    $q->orWhere(function ($legacy) use ($typeId, $typeName) {
+                        $legacy->whereNull('violation_type_id')
+                            ->where(function ($raw) use ($typeId, $typeName) {
+                                $raw->where('violation_type', (string) $typeId)
+                                    ->orWhereRaw('LOWER(TRIM(violation_type)) = ?', [mb_strtolower($typeName)]);
+                            });
+                    });
+                }
+            });
+        }
+
+        if ($categoryFilter !== '' && ctype_digit($categoryFilter)) {
+            $categoryId = (int) $categoryFilter;
+            $categoryTypeIds = ViolationType::query()
+                ->where('violation_category_id', $categoryId)
+                ->pluck('violation_type_id');
+
+            $query->where(function ($q) use ($categoryTypeIds) {
+                if ($categoryTypeIds->isEmpty()) {
+                    $q->whereRaw('1 = 0');
+                    return;
+                }
+
+                $q->whereIn('violation_type_id', $categoryTypeIds);
+
+                // Legacy raw type values are resolved by name/id against the
+                // selected category's violation types.
+                $legacyNames = ViolationType::query()
+                    ->whereIn('violation_type_id', $categoryTypeIds)
+                    ->pluck('violation_type');
+                if ($legacyNames->isNotEmpty()) {
+                    $q->orWhere(function ($legacy) use ($categoryTypeIds, $legacyNames) {
+                        $legacy->whereNull('violation_type_id')
+                            ->where(function ($raw) use ($categoryTypeIds, $legacyNames) {
+                                $raw->whereIn('violation_type', $categoryTypeIds->map(fn ($id) => (string) $id))
+                                    ->orWhereIn('violation_type', $legacyNames);
+                            });
+                    });
+                }
+            });
+        }
+
+        $violations = $query
+            ->orderByDesc('violation_date')
+            ->orderByDesc('violation_id')
             ->paginate(15, ['*'], 'confirmation_page')
             ->withQueryString();
 
         $pendingCount = Violation::where('status', Violation::STATUS_PENDING)->count();
-
-        // If an admin arrived from a notification (pending_id), keep it flagged
-        // so the view can highlight the exact violation.
         $highlightId = $request->integer('pending_id');
 
-        return compact('violations', 'pendingCount', 'highlightId');
+        return compact('violations', 'pendingCount', 'highlightId', 'offenseFilter');
     }
 
     /*
@@ -278,7 +348,7 @@ $students = User::with([
     {
         $params = ['tab' => 'confirmations'];
 
-        foreach (['search', 'from', 'to', 'pending_id'] as $key) {
+        foreach (['search', 'offense', 'category', 'violation_type', 'from', 'to', 'pending_id'] as $key) {
             if ($request->filled($key)) {
                 $params[$key] = $request->input($key);
             }
@@ -297,8 +367,14 @@ $students = User::with([
 
         $adminId = Auth::guard('admin')->id();
         $confirmed = false;
+        $automaticallyConfirmedCount = 0;
 
-        DB::transaction(function () use ($violation, $adminId, &$confirmed): void {
+        DB::transaction(function () use (
+            $violation,
+            $adminId,
+            &$confirmed,
+            &$automaticallyConfirmedCount
+        ): void {
             $lockedViolation = Violation::query()
                 ->whereKey($violation->violation_id)
                 ->lockForUpdate()
@@ -308,35 +384,89 @@ $students = User::with([
                 return;
             }
 
-            app(OffenseNumberService::class)->lockStudent((int) $lockedViolation->user_id);
-            $lockedViolation->update([
-                'status' => Violation::STATUS_CONFIRMED,
-                'reviewed_by_admin_id' => $adminId,
-                'reviewed_at' => now(),
-            ]);
-            app(ProhibitedClothingServiceBalanceService::class)
-                ->processEffectiveViolation($lockedViolation);
+            $studentId = (int) ($lockedViolation->user_id ?? 0);
+            $typeId = (int) ($lockedViolation->violation_type_id
+                ?: ($lockedViolation->resolvedViolationType()?->violation_type_id ?? 0));
+            $offenseService = app(OffenseNumberService::class);
 
-            // A newly confirmed Prohibited Clothing violation joins the
-            // student's existing consolidated request instead of opening a
-            // second one.
-            app(\App\Services\ProhibitedClothingSanctionRequestService::class)
-                ->attachNewlyConfirmedViolation($lockedViolation);
+            // Serialize all confirmations for this student before calculating
+            // the sequence. Pending rows reserve their chronological positions.
+            if ($studentId > 0) {
+                $offenseService->lockStudent($studentId);
+            }
 
-            $confirmed = true;
+            $rowsToConfirm = collect([$lockedViolation]);
+            if ($studentId > 0 && $typeId > 0) {
+                $eligible = $offenseService->eligibleViolations($studentId, $typeId);
+                $selectedPosition = $eligible->search(
+                    fn (Violation $row) => (int) $row->violation_id === (int) $lockedViolation->violation_id
+                );
 
-            // Offense labels are derived on read (OffenseNumberService); no
-            // stored sequence needs to be recomputed after confirmation.
+                if ($selectedPosition !== false) {
+                    // Only earlier records are included. A later offense is
+                    // never auto-accepted when an earlier one is selected.
+                    $earlierPendingIds = $eligible
+                        ->take($selectedPosition)
+                        ->filter(fn (Violation $row) => strtolower((string) $row->status) === Violation::STATUS_PENDING)
+                        ->pluck('violation_id')
+                        ->map(fn ($id) => (int) $id)
+                        ->all();
 
-            $this->notifyViolationOutcome($lockedViolation, 'confirmed');
+                    if ($earlierPendingIds !== []) {
+                        $earlierRows = Violation::query()
+                            ->whereIn('violation_id', $earlierPendingIds)
+                            ->where('status', Violation::STATUS_PENDING)
+                            ->orderBy('violation_date')
+                            ->orderBy('violation_id')
+                            ->lockForUpdate()
+                            ->get();
+                        $rowsToConfirm = $earlierRows->push($lockedViolation);
+                    }
+                }
+            }
 
-            AuditLog::create([
-                'actor_type' => 'admin',
-                'actor_id' => $adminId,
-                'action' => 'Confirm Violation',
-                'module' => 'Violations',
-                'description' => 'Confirmed violation #' . $lockedViolation->violation_id . ' for student ' . ($lockedViolation->student_number ?? 'unknown') . '.',
-            ]);
+            foreach ($rowsToConfirm as $row) {
+                // Recheck status under lock; never overwrite a denial/review.
+                $row->refresh();
+                if (strtolower((string) $row->status) !== Violation::STATUS_PENDING) {
+                    continue;
+                }
+
+                $isSelected = (int) $row->violation_id === (int) $lockedViolation->violation_id;
+                $row->update([
+                    'status' => Violation::STATUS_CONFIRMED,
+                    'reviewed_by_admin_id' => $adminId,
+                    'reviewed_at' => now(),
+                    'review_remarks' => $isSelected
+                        ? $row->review_remarks
+                        : 'Automatically accepted because a later offense for the same violation type was accepted.',
+                ]);
+
+                app(ProhibitedClothingServiceBalanceService::class)
+                    ->processEffectiveViolation($row);
+                app(\App\Services\ProhibitedClothingSanctionRequestService::class)
+                    ->attachNewlyConfirmedViolation($row);
+
+                $this->notifyViolationOutcome($row, 'confirmed');
+
+                AuditLog::create([
+                    'actor_type' => 'admin',
+                    'actor_id' => $adminId,
+                    'action' => $isSelected ? 'Confirm Violation' : 'Automatically Confirm Earlier Violation',
+                    'module' => 'Violations',
+                    'description' => $isSelected
+                        ? 'Confirmed violation #' . $row->violation_id . ' for student ' . ($row->student_number ?? 'unknown') . '.'
+                        : 'Automatically confirmed earlier pending violation #' . $row->violation_id
+                            . ' because later violation #' . $lockedViolation->violation_id
+                            . ' was accepted for the same student and violation type.',
+                ]);
+
+                if ($isSelected) {
+                    $confirmed = true;
+                } else {
+                    $automaticallyConfirmedCount++;
+                }
+            }
         });
 
         if (! $confirmed) {
@@ -345,7 +475,13 @@ $students = User::with([
             ]);
         }
 
-        return back()->with('success', 'Violation confirmed and added to the student\'s record.');
+        $message = 'Violation confirmed and added to the student\'s record.';
+        if ($automaticallyConfirmedCount > 0) {
+            $message .= ' ' . $automaticallyConfirmedCount
+                . ' earlier pending violation(s) for the same violation type were also automatically accepted.';
+        }
+
+        return back()->with('success', $message);
     }
 
     public function denyViolation(Request $request, Violation $violation): \Illuminate\Http\RedirectResponse
