@@ -231,11 +231,9 @@ public function getViolationTypeDisplayAttribute(): string
 
 public function getOffenseLevelAttribute(): string
 {
-    // A stored label, when a legacy schema provides one, still wins.
-    if (!empty($this->attributes['offense_level'])) {
-        return (string) $this->attributes['offense_level'];
-    }
-
+    // Offense levels are derived from the complete eligible violation
+    // sequence. Never trust a legacy/stored offense_level value because it
+    // may be stale and can disagree with the OSS/Security recording preview.
     $userId = (int) ($this->user_id ?? 0);
     $violationId = (int) ($this->violation_id ?? 0);
     $violationTypeId = (int) ($this->violation_type_id ?? 0);

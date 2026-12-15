@@ -71,17 +71,28 @@ class UserManagementHistoryController extends Controller
         // much larger (bulk imports). Look up by explicit range first.
         $admin = Admin::query()->find($userId);
         if ($admin) {
-            return $admin->email;
+            $email = trim((string) ($admin->email ?? ''));
+
+            return $email !== '' ? $email : 'Admin #' . $userId;
         }
 
         $security = Security::query()->find($userId);
         if ($security) {
-            return $security->email;
+            $email = trim((string) ($security->email ?? ''));
+
+            return $email !== '' ? $email : 'Security #' . $userId;
         }
 
         $student = User::query()->find($userId);
         if ($student) {
-            return $student->student_number ?: $student->email;
+            $studentNumber = trim((string) ($student->student_number ?? ''));
+            if ($studentNumber !== '') {
+                return $studentNumber;
+            }
+
+            $email = trim((string) ($student->email ?? ''));
+
+            return $email !== '' ? $email : 'Student #' . $userId;
         }
 
         return 'User #' . $userId;
@@ -103,7 +114,13 @@ class UserManagementHistoryController extends Controller
         if ($admin) {
             $name = trim(($admin->adminInfo->firstname ?? '') . ' ' . ($admin->adminInfo->lastname ?? ''));
 
-            return $name ?: $admin->email;
+            if ($name !== '') {
+                return $name;
+            }
+
+            $email = trim((string) ($admin->email ?? ''));
+
+            return $email !== '' ? $email : 'Admin #' . $performedBy;
         }
 
         return 'Admin #' . $performedBy;
